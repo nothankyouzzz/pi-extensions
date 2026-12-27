@@ -1,0 +1,25 @@
+{
+  "name": "pi-extensions",
+  "private": true,
+  "license": "SEE LICENSE IN LICENSE",
+  "packageManager": "pnpm@12.16.1",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "build": "pnpm --filter @nothankyouzzz/pi-contracts run build",
+    "check": "pnpm run build && pnpm -r run check",
+    "test": "pnpm run build && pnpm -r run test",
+    "changeset": "changeset",
+    "smoke": "node scripts/smoke.mjs",
+    "pack:all": "pnpm run build && pnpm -r pack --pack-destination \"$PWD/artifacts\""
+  },
+  "devDependencies": {
+    "@changesets/cli": "3.2.0",
+    "@earendil-works/pi-ai": "1.12.0",
+    "@earendil-works/pi-coding-agent": "1.12.0",
+    "@earendil-works/pi-tui": "1.12.0",
+    "@types/node": "^24.0.0",
+    "typescript": "7.0.2"
+  }
+}

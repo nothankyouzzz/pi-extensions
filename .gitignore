@@ -1,0 +1,9 @@
+node_modules/
+dist/
+artifacts/
+*.tgz
+*.tsbuildinfo
+.env
+.env.*
+.npmrc
+.pi/

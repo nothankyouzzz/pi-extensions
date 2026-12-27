@@ -1,0 +1,40 @@
+{
+  "name": "@nothankyouzzz/pi-openai",
+  "version": "0.2.0",
+  "description": "Native Pi providers for Codex and OpenAI with account catalogs, quota and portable sessions",
+  "type": "module",
+  "license": "SEE LICENSE IN LICENSE",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/nothankyouzzz/pi-extensions.git",
+    "directory": "packages/openai"
+  },
+  "keywords": [
+    "pi-package",
+    "pi-extension"
+  ],
+  "pi": {
+    "extensions": [
+      "./src/index.ts"
+    ]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-ai": "*",
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": [
+    "src",
+    "COMPACTION.md"
+  ],
+  "dependencies": {
+    "@nothankyouzzz/pi-contracts": "workspace:^"
+  },
+  "scripts": {
+    "check": "tsc --noEmit",
+    "test": "node --test test/*.test.ts"
+  }
+}

@@ -1,0 +1,57 @@
+# @nothankyouzzz/pi-contracts
+
+Optional interfaces for Pi providers, side conversations and custom footers. **This is a library, not a Pi extension.** It registers no hooks, starts no services and has no runtime dependencies. Tested on Pi 1.12.0.
+
+## Read a provider capability
+
+```ts
+import { providerCapabilities } from "@nothankyouzzz/pi-contracts";
+
+const model = ctx.model;
+if (model) {
+  const api = providerCapabilities(ctx.modelRegistry, model.provider);
+  const pools = api?.getUsage?.(model);
+  const speed = api?.getSpeed?.(model);
+}
+```
+
+Look up capabilities at the point of use. Pi can wrap a provider for model overrides, so the helper requests the original registered instance. Do not retain providers or session contexts across reloads. Independent package copies share the key `Symbol.for("pi.provider.capabilities.v1")`, not a global registry.
+
+- `getUsage(model)` returns detached quota pools. Percentages mean **remaining**. Window lengths are minutes; update and reset timestamps are Unix milliseconds. Check age and reset time before displaying a reading. Missing data is not a full allowance.
+- `getSpeed(model)` describes the selected and available UI tiers, plus optional delivery status. Selecting a tier does not prove that the server used it.
+- These synchronous readers must not perform I/O, change preferences or start paid work.
+
+## Prepare a side conversation
+
+Call `prepareSideContext(ctx.modelRegistry, model, ctx.sessionManager.buildSessionProjection())` once when opening a side thread. Use the returned `messages` for its visible transcript and pass its `onPayload` hook to **each** independent request. If preparation throws, stop the request and show the error. Never send a placeholder as a replacement for the missing context.
+
+For a managed compaction, only `entry.details.nativeCompact.provider` is public. The owning provider validates its private data, the chosen model and the final dispatch route. Its `prepareSideContext(entry, model)` returns a callback pinned to that checkpoint, returns undefined for plain summaries, or throws for incompatible state. It must not issue a model request.
+
+## Register a provider
+
+```ts
+import { capabilities, type CapableProvider } from "@nothankyouzzz/pi-contracts";
+
+const provider: CapableProvider = {
+  ...base,
+  [capabilities]: { getUsage, getSpeed, prepareSideContext },
+};
+pi.registerProvider(provider);
+pi.on("session_shutdown", (_, ctx) => {
+  if (ctx.modelRegistry.getRegisteredNativeProvider(provider.id) === provider) {
+    pi.unregisterProvider(provider.id);
+  }
+});
+```
+
+All three methods are optional. Unregister only your own instance: Pi can retain the model runtime when the extension list changes.
+
+## Compose a footer
+
+Create a `statusPublisher("usage")` or `statusPublisher("speed")` once per publisher. Call it with `(ctx, model.provider, text)` to update or `(ctx, undefined)` to clear. A footer calls `footerStatuses(footerData.getExtensionStatuses(), ctx.model?.provider)` for the active values and unrelated entries. No provider-name list or polling is needed.
+
+Worker launchers set `PI_AGENT_ROLE=worker`. The `isWorker()` helper also recognizes legacy subagent and swarm launches. This is a UI and cost-policy hint, not an authorization check.
+
+## License
+
+[MIT + No Capture (MITNC-1.1)](../../LICENSE) · source available, not OSI open source. Section 2 defines the conduct-based exclusions and exceptions. The complete terms are included in the package.
