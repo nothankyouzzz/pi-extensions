@@ -8,6 +8,12 @@ export interface Item {
 	input?: Input;
 }
 
+export interface Preview {
+	title: string;
+	label: string;
+	description?: string;
+}
+
 export interface Page {
 	title: string;
 	tab: number;
@@ -102,4 +108,27 @@ export function layout(theme: Theme, page: Page, width: number, height: number, 
 		return { item: rows[index].item, x: x - left - gutter, width: inner - gutter };
 	}
 	return { lines, start, size, active, hit, width, height };
+}
+
+// Read-only view for one option's complete label and description. It shares the
+// list's framing and wrapping rules so narrow and very short terminals still fit.
+export function previewLayout(theme: Theme, page: Preview, width: number, height: number, scroll?: number) {
+	const framed = width >= 16 && height >= 7;
+	const inner = width - (framed ? 4 : 0);
+	const showHint = !framed && height >= 4 && width >= 8;
+	const size = height - (framed ? 3 : Number(showHint));
+	const rows = [
+		...wrapTextWithAnsi(page.label, Math.max(2, inner)).map(text => theme.fg("accent", text)),
+		...(page.description ? wrapTextWithAnsi(page.description, Math.max(2, inner)).map(text => theme.fg("muted", text)) : []),
+	];
+	const { start, end } = viewport(rows.length, scroll ?? 0, size);
+	const body = rows.slice(start, end);
+	const hint = "Esc back · ↑↓ PgUp/PgDn scroll";
+	if (framed) {
+		const position = rows.length > size ? ` · ${start + 1}–${end}/${rows.length}` : "";
+		return { lines: panel({ theme, width, body, title: page.title + position, hint }), start, end, size };
+	}
+	const lines = body.map(text => cell(text, width));
+	if (showHint) lines.push(cell(theme.fg("dim", hint), width));
+	return { lines, start, end, size };
 }

@@ -1,34 +1,6 @@
-import { lstatSync, type BigIntStats } from "node:fs";
-import { open } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { basename, dirname } from "node:path";
-import { CustomEditor, detectSupportedImageMimeTypeFromFile, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
-
-// Pi writes the clipboard to a fresh temporary file before calling insertTextAtCursor.
-// Never scan submitted text for file paths: mentioning a file isn't consent to upload it.
-type Attachment = { path: string; stat: BigIntStats };
-
-function clipboardImage(path: string, since: number): Attachment | undefined {
-	if (dirname(path) !== tmpdir() || !/^pi-clipboard-[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}\.(png|jpg|webp|gif)$/.test(basename(path))) return;
-	const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
-	if (stat?.isFile() && Math.ceil(Number(stat.ctimeNs) / 1e6) >= since) return { path, stat };
-}
-
-// A draft can outlive its temporary file. Only send the file the user pasted.
-async function readAttachment({ path, stat }: Attachment) {
-	const unchanged = (now: BigIntStats) => now.isFile() && now.dev === stat.dev &&
-		now.ino === stat.ino && now.ctimeNs === stat.ctimeNs && now.size === stat.size;
-	const file = await open(path, "r");
-	try {
-		if (!unchanged(await file.stat({ bigint: true }))) return;
-		const mimeType = await detectSupportedImageMimeTypeFromFile(path);
-		if (!mimeType) return;
-		const data = await file.readFile("base64");
-		if (unchanged(await file.stat({ bigint: true }))) return { type: "image" as const, mimeType, data };
-	} finally {
-		await file.close();
-	}
-}
+import { CustomEditor, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { clipboardImage, readAttachment, type Attachment } from "./attachments.ts";
+import { createReview, type ImageReviewComponent, type StagedEntry } from "./review.ts";
 
 // Pi appends resize hints as a final paragraph. Hide only that paragraph in the
 // transcript; the session and model still need the original coordinate mapping.
@@ -47,9 +19,13 @@ export default function clipboardImages(pi: ExtensionAPI) {
 
 	const files = new Map<string, Attachment>();
 	let counter = 0;
+	let active: ImageReviewComponent | undefined;
+	let generation = 0;
+
+	const reset = () => { generation++; active?.close(); active = undefined; files.clear(); };
 
 	pi.on("session_start", (_, ctx) => {
-		files.clear();
+		reset();
 		if (ctx.mode !== "tui" || ctx.ui.getEditorComponent()) return;
 		ctx.ui.setEditorComponent((tui, theme, keys) => {
 			class ImageEditor extends CustomEditor {
@@ -68,6 +44,12 @@ export default function clipboardImages(pi: ExtensionAPI) {
 					super.handleInput(data);
 				}
 
+				private nextMarker(present: string) {
+					let marker: string;
+					do { marker = `[image #${++counter}]`; } while (files.has(marker) || present.includes(marker));
+					return marker;
+				}
+
 				override insertTextAtCursor(text: string) {
 					if (!this.pendingPastes) return super.insertTextAtCursor(text);
 					this.pendingPastes--;
@@ -75,7 +57,7 @@ export default function clipboardImages(pi: ExtensionAPI) {
 					if (!attachment || /^[!/]/.test(this.getText().trimStart())) {
 						return super.insertTextAtCursor(text);
 					}
-					const marker = `[image #${++counter}]`;
+					const marker = this.nextMarker(this.getText());
 					files.set(marker, attachment);
 					super.insertTextAtCursor(marker);
 				}
@@ -83,9 +65,67 @@ export default function clipboardImages(pi: ExtensionAPI) {
 			return new ImageEditor(tui, theme, keys, { embedWorkingStatus: true });
 		});
 	});
+	pi.on("session_shutdown", reset);
+	pi.on("session_tree", reset);
+
+	function staged(ctx: ExtensionContext): StagedEntry[] {
+		const text = ctx.ui.getEditorText();
+		for (const marker of [...files.keys()]) if (!text.includes(marker)) files.delete(marker);
+		return [...files].filter(([marker]) => text.includes(marker)).map(([marker, attachment]) => ({ marker, attachment }));
+	}
+
+	function removeMarker(ctx: ExtensionContext, marker: string) {
+		try {
+			const text = ctx.ui.getEditorText();
+			if (text.includes(marker)) ctx.ui.setEditorText(text.split(marker).join(""));
+		} catch {
+			return false;
+		}
+		files.delete(marker);
+		return true;
+	}
+
+	pi.registerShortcut("alt+i", {
+		description: "Review or remove staged clipboard images",
+		async handler(ctx) {
+			if (ctx.mode !== "tui" || !ctx.hasUI || active) return;
+			let list: StagedEntry[];
+			try {
+				list = staged(ctx);
+			} catch {
+				return ctx.ui.notify("Could not read the editor draft.", "error");
+			}
+			if (!list.length) return ctx.ui.notify("No staged image attachments in the editor.", "info");
+			const openedGeneration = generation;
+			let opened: ImageReviewComponent | undefined;
+			try {
+				await ctx.ui.custom<void>((tui, theme, keys, done) => {
+					const component = createReview({
+						theme, keys,
+						height: () => Math.max(1, tui.terminal.rows - 2),
+						redraw: () => tui.requestRender(),
+						entries: () => { try { return staged(ctx); } catch { return []; } },
+						remove: marker => openedGeneration === generation && removeMarker(ctx, marker),
+						close: () => {
+							if (active === component) active = undefined;
+							done();
+						},
+					});
+					opened = component;
+					active = component;
+					return component;
+				}, { overlay: true, overlayOptions: { anchor: "center", width: 72, margin: 1 } });
+			} catch {
+				if (ctx.hasUI) ctx.ui.notify("Image review could not open.", "error");
+			} finally {
+				if (active === opened) active = undefined;
+			}
+		},
+	});
 
 	pi.on("input", async (event, ctx) => {
 		if (ctx.mode !== "tui" || event.source !== "interactive" || !files.size) return;
+		const opened = generation;
 		const draft = [...files.keys()];
 		const markers = new Set(event.text.match(/\[image #\d+\]/g));
 		const attachments = [...markers].map(marker => files.get(marker)).filter(file => file !== undefined);
@@ -94,6 +134,7 @@ export default function clipboardImages(pi: ExtensionAPI) {
 			return;
 		}
 		function cancel(reason: string) {
+			if (opened !== generation) return { action: "handled" } as const;
 			ctx.ui.notify(reason, "warning");
 			if (!ctx.ui.getEditorText()) ctx.ui.setEditorText(event.text);
 			return { action: "handled" } as const;
@@ -104,12 +145,14 @@ export default function clipboardImages(pi: ExtensionAPI) {
 		try {
 			for (const attachment of attachments) {
 				const image = await readAttachment(attachment);
+				if (opened !== generation) return { action: "handled" };
 				if (!image) return cancel("Clipboard image changed or is unsupported. Paste it again.");
 				images.push(image);
 			}
 		} catch {
 			return cancel("Could not read the clipboard image. Paste it again.");
 		}
+		if (opened !== generation) return { action: "handled" };
 		// A later input hook can cancel a handoff and restore the draft. Keep its
 		// attachments available until Pi actually starts the user message.
 		for (const marker of draft) if (!markers.has(marker)) files.delete(marker);

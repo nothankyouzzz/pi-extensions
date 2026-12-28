@@ -41,13 +41,14 @@ Supply at least one question. Each needs a nonblank prompt and two or more disti
 | --- | --- |
 | ↑ / ↓ or `k` / `j` | Move between choices. Home and End jump to the first and last rows. |
 | Page Up / Page Down | Read long prompts and wrapped descriptions. |
+| `p` | Preview the highlighted radio or checkbox option's complete label and description. In the preview, ↑/↓, Page Up/Page Down, Home/End and the mouse wheel scroll; Esc or `p` returns without changing answers or drafts. While typing a custom answer, `p` is ordinary text. |
 | Space | Toggle a multiple-choice option. On an existing custom answer, remove it. |
 | Enter | Choose the highlighted answer, confirm checked choices, or open the text field. Enter in the field saves and advances. |
 | Tab / Shift+Tab or → / ← | Switch tabs. Backspace goes to the previous tab. |
 | `u` | Undo the last selection or edit, even across tabs. |
 | Esc | Discard an open text edit, otherwise cancel the whole call. |
 
-Pi's selection keybindings apply. In fullscreen mode you can also click choices, descriptions and tabs, or scroll with the mouse wheel. On review, select an answer to edit it or **Send answers** to finish. An incomplete batch prompts you to fill in the missing answers instead.
+Pi's selection keybindings apply. In fullscreen mode you can also click choices, descriptions and tabs, or scroll with the mouse wheel. On review, select an answer to edit it or **Send answers** to finish. An incomplete batch prompts you to fill in the missing answers instead. Previews are local UI only: they use no extra model calls and do not change the tool schema or result format.
 
 ## Results
 

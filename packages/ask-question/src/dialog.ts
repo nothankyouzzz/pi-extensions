@@ -1,7 +1,7 @@
 import type { ExtensionUIContext, Theme } from "@earendil-works/pi-coding-agent";
 import { Input, type KeybindingsManager, matchesKey, type TUI, type TuiMouseEvent } from "@earendil-works/pi-tui";
 import { navigation } from "@nothankyouzzz/pi-kit/ui";
-import { type Item, layout, type Page } from "./layout.ts";
+import { type Item, layout, type Page, type Preview, previewLayout } from "./layout.ts";
 import { type Answer, answered, plain, type Question, summary } from "./questions.ts";
 
 type Result = Answer[] | null;
@@ -16,6 +16,7 @@ function dialog(questions: Question[], tui: TUI, theme: Theme, keys: Keybindings
 	let warning = "";
 	let scroll: number | undefined = 0;
 	let view: ReturnType<typeof layout> | undefined;
+	let preview: (Preview & { scroll: number; page: number }) | undefined;
 	let dirty = true;
 	let closed = false;
 
@@ -97,6 +98,13 @@ function dialog(questions: Question[], tui: TUI, theme: Theme, keys: Keybindings
 		advance();
 	}
 
+	function openPreview() {
+		const q = questions[tab];
+		const option = q?.options[cursors[tab]];
+		if (!option) return;
+		preview = { title: `Preview · ${q.header}`, label: option.label, description: option.description || undefined, scroll: 0, page: 1 };
+	}
+
 	function navigate(data: string) {
 		const action = navigation(data, keys);
 		if (action === "cancel" || matchesKey(data, "escape")) finish(null);
@@ -107,6 +115,7 @@ function dialog(questions: Question[], tui: TUI, theme: Theme, keys: Keybindings
 			if (view) scroll = view.start + view.size * (action === "pageUp" ? -1 : 1);
 		} else if (matchesKey(data, "home")) focus(0);
 		else if (matchesKey(data, "end")) focus(Infinity);
+		else if (matchesKey(data, "p") && questions[tab]?.options[cursors[tab]]) openPreview();
 		else if (matchesKey(data, "space") && questions[tab]) activate(true);
 		else if (matchesKey(data, "u") || keys.matches(data, "tui.editor.undo")) {
 			const previous = history.pop();
@@ -148,8 +157,8 @@ function dialog(questions: Question[], tui: TUI, theme: Theme, keys: Keybindings
 		if (q.multiple) items.push({ label: batch ? "Continue" : "Send answer" });
 		const title = `${batch ? `${tab + 1}/${questions.length}` : q.header} · ${q.multiple ? "Pick one or more" : "Pick one"}`;
 		const hint = input ? "Enter save · Esc discard edit" : [
-			...(q.multiple ? ["Space toggle"] : []), `${confirm} confirm`, "Esc cancel", "↑↓ move",
-			...(batch ? ["Tab switch"] : []), "u undo",
+			...(q.options[cursors[tab]] ? ["p preview"] : []), ...(q.multiple ? ["Space toggle"] : []),
+			`${confirm} confirm`, "Esc cancel", "↑↓ move", ...(batch ? ["Tab switch"] : []), "u undo",
 		].join(" · ");
 		return { title, tab, labels, prompt: q.prompt, items, hint: warning || hint };
 	}
@@ -165,6 +174,12 @@ function dialog(questions: Question[], tui: TUI, theme: Theme, keys: Keybindings
 		render(width: number) {
 			const height = tui.terminal.rows;
 			if (width < 1 || height < 1) return [];
+			if (preview) {
+				const shown = previewLayout(theme, preview, width, height, preview.scroll);
+				preview.scroll = shown.start;
+				preview.page = Math.max(1, shown.size);
+				return shown.lines;
+			}
 			if (view && (view.width !== width || view.height !== height)) {
 				if (cursors[tab] >= 0) scroll = undefined;
 			} else if (view && !dirty && (!input || input.focused === this.focused)) return view.lines;
@@ -178,7 +193,21 @@ function dialog(questions: Question[], tui: TUI, theme: Theme, keys: Keybindings
 			if (closed) return;
 			dirty = true;
 			warning = "";
-			if (!input) navigate(data);
+			if (preview) {
+				if (matchesKey(data, "ctrl+c")) finish(null);
+				else if (matchesKey(data, "escape") || matchesKey(data, "p") || keys.matches(data, "tui.select.cancel")) {
+					preview = undefined;
+					view = undefined;
+				} else {
+					const action = navigation(data, keys);
+					if (action === "up") preview.scroll = Math.max(0, preview.scroll - 1);
+					else if (action === "down") preview.scroll += 1;
+					else if (action === "pageUp") preview.scroll = Math.max(0, preview.scroll - preview.page);
+					else if (action === "pageDown") preview.scroll += preview.page;
+					else if (matchesKey(data, "home")) preview.scroll = 0;
+					else if (matchesKey(data, "end")) preview.scroll = Infinity;
+				}
+			} else if (!input) navigate(data);
 			else if (matchesKey(data, "escape")) input = undefined;
 			else if (matchesKey(data, "ctrl+c")) finish(null);
 			else {
@@ -189,7 +218,14 @@ function dialog(questions: Question[], tui: TUI, theme: Theme, keys: Keybindings
 			if (!closed) tui.requestRender();
 		},
 		handleMouse(event: TuiMouseEvent) {
-			if (closed || !view) return;
+			if (closed) return;
+			if (preview) {
+				if (event.type !== "wheel") return;
+				preview.scroll = Math.max(0, preview.scroll + Math.trunc(event.wheelDelta ?? 0));
+				dirty = true;
+				return { handled: true, render: true };
+			}
+			if (!view) return;
 			if (event.type === "wheel") {
 				if (!input) scroll = view.start + Math.trunc(event.wheelDelta ?? 0);
 			} else if (event.type === "click" && event.button === "left") {

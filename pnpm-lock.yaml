@@ -191,6 +191,15 @@ importers:
         specifier: 7.0.2
         version: 7.0.2
 
+  packages/actions:
+    dependencies:
+      '@nothankyouzzz/pi-contracts':
+        specifier: workspace:^
+        version: link:../contracts
+      '@nothankyouzzz/pi-kit':
+        specifier: workspace:^
+        version: link:../kit
+
   packages/ask-question:
     dependencies:
       '@nothankyouzzz/pi-contracts':
@@ -209,7 +218,11 @@ importers:
         specifier: workspace:^
         version: link:../kit
 
-  packages/clipboard-images: {}
+  packages/clipboard-images:
+    dependencies:
+      '@nothankyouzzz/pi-kit':
+        specifier: workspace:^
+        version: link:../kit
 
   packages/context:
     dependencies:

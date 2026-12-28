@@ -6,7 +6,17 @@ import {
 import { cell, pair, panel, plainLine, viewport } from "@nothankyouzzz/pi-kit/extension";
 import { clean, type Reply, type Thread } from "./thread.ts";
 
+export interface SavedChat {
+	turns: { question: string; reply: Reply }[];
+	selected: number;
+	offset: number;
+	draft: string;
+}
+
 interface Screen {
+	draft?: string;
+	resume?: SavedChat;
+	hide?(view: SavedChat): void;
 	tui: TUI;
 	theme: Theme;
 	copy(text: string): Promise<void>;
@@ -26,15 +36,18 @@ export function chat(thread: Thread, initial: string, screen: Screen) {
 	const accent = (text: string) => theme.fg("accent", text);
 	const rule = (text: string) => theme.fg("borderMuted", text);
 	const editor = new Editor(tui, { borderColor: rule, selectList: getSelectListTheme() });
-	const turns: Exchange[] = [];
+	const turns: Exchange[] = (screen.resume?.turns ?? []).map(turn =>
+		({ ...turn, markdown: new Markdown(turn.reply.text, 0, 0, getMarkdownTheme()) }));
+	const draft = screen.resume?.draft ?? screen.draft;
+	if (draft) editor.setText(clean(draft));
 	let pending: AbortController | undefined;
 	let partial = "";
-	let selected = -1;
+	let selected = screen.resume?.selected ?? -1;
 	let reveal = false;
 	let closed = false;
 	let error = "";
 	let notice = "";
-	let offset = Infinity, page = 1, total = 0;
+	let offset = screen.resume?.offset ?? Infinity, page = 1, total = 0;
 	let targets: number[] = [];
 	let inputRow = 0, inputCol = 0, inputWidth = 0;
 
@@ -124,6 +137,16 @@ export function chat(thread: Thread, initial: string, screen: Screen) {
 			if (!pending) return close();
 			discard();
 			notice = "Stopped · Your draft is ready to edit";
+		} else if (matchesKey(data, "alt+h")) {
+			if (pending) notice = "Stop the current reply before hiding";
+			else if (!screen.hide) notice = "Another chat is already hidden · /btw to resume it";
+			else {
+				screen.hide({
+					turns: turns.flatMap(t => t.reply ? [{ question: t.question, reply: t.reply }] : []),
+					selected, offset, draft: editor.getExpandedText(),
+				});
+				return close();
+			}
 		} else if (matchesKey(data, "pageUp")) return scroll(-page);
 		else if (matchesKey(data, "pageDown")) return scroll(page);
 		else if (!editor.getText() && matchesKey(data, "home")) return scroll(-Infinity);
@@ -192,6 +215,7 @@ export function chat(thread: Thread, initial: string, screen: Screen) {
 			turns.length ? [send, select, "Alt+C copy", "Ctrl+Enter to draft", "Esc close"] :
 				[send, "Shift+Enter newline", "Esc close"];
 		if (total > page) actions.splice(1, 0, "PgUp/Dn scroll");
+		if (!pending && screen.hide && visibleWidth(actions.join("   ")) + 13 <= width) actions.splice(-1, 0, "Alt+H hide");
 		const text = actions.filter(Boolean).join("   ");
 		if (visibleWidth(text) <= width) return text;
 		if (pending) return "Esc stop";

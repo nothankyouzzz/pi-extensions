@@ -20,7 +20,7 @@ const files: Question = {
 	header: "Files", question: "What should be included?", multi_select: true,
 	options: [{ label: "Source" }, { label: "Tests" }],
 };
-const enter = "\r", esc = "\x1b", down = "\x1b[B", up = "\x1b[A", end = "\x1b[F";
+const enter = "\r", esc = "\x1b", down = "\x1b[B", up = "\x1b[A", home = "\x1b[H", end = "\x1b[F";
 const nextPage = "\x1b[6~", previousPage = "\x1b[5~";
 
 // Only the surrounding Pi session is a stub. Drive the extension via the registered
@@ -208,6 +208,81 @@ test("wrapped prompts, long descriptions and lists support page keys, wheel, res
 	}
 	app.click("参考", 22, 8);
 	assert.deepEqual((await app.result).details.answers[0].selected, ["Item 29"]);
+});
+
+test("long option preview shows complete CJK labels and descriptions across narrow and tall sizes", async () => {
+	const label = `长标签${"选项".repeat(30)}【标签结尾】`;
+	const description = `说明${"描述".repeat(50)}【描述结尾】`;
+	const flat = (lines: readonly string[]) => stripTerminalSequences(lines.join("")).replace(/[│╭╮╰╯─\s]/g, "");
+	const app = open([{
+		question: "请选择？", allow_custom: false,
+		options: [{ label: "短选项", description: "轻量" }, { label, description }],
+	}]);
+	app.render(80, 24);
+	assert.match(stripTerminalSequences(app.render(80, 24).join("\n")), /p preview/);
+	app.press(down);
+	assert.match(stripTerminalSequences(app.render(20, 10).join("\n")), /› 长标签/);
+	app.press("p");
+	for (const width of [1, 2, 4, 8, 15, 16, 20, 40, 80]) {
+		for (const height of [1, 2, 4, 6, 7, 10, 24]) assert.ok(app.render(width, height).length <= height);
+	}
+	const tall = stripTerminalSequences(app.render(80, 24).join("\n"));
+	assert.match(tall, /Preview · q1/);
+	assert.match(tall, /长标签/);
+	assert.match(tall, /标签结尾/);
+	assert.match(tall, /说明/);
+	assert.match(tall, /描述结尾/);
+	const narrow = flat(app.render(20, 10));
+	assert.match(narrow, /长标签/);
+	assert.doesNotMatch(narrow, /描述结尾/);
+	app.press(end);
+	assert.match(flat(app.render(20, 10)), /描述结尾/);
+	app.press(home);
+	const top = flat(app.render(20, 10));
+	assert.match(top, /长标签/);
+	app.press(nextPage);
+	assert.notEqual(flat(app.render(20, 10)), top);
+	app.press(previousPage);
+	app.wheel(9999, 20);
+	assert.match(flat(app.render(20, 10)), /描述结尾/);
+	app.wheel(-9999, 20);
+	assert.match(flat(app.render(20, 10)), /长标签/);
+	app.press(esc);
+	assert.match(stripTerminalSequences(app.render(20, 10).join("\n")), /› 长标签/);
+	app.press(enter);
+	assert.deepEqual((await app.result).details.answers[0].selected, [label]);
+});
+
+test("preview returns on Escape without changing choices or drafts and leaves typing intact", async () => {
+	const app = open([files, format]);
+	app.press(" ", down, "p");
+	assert.match(stripTerminalSequences(app.render().join("\n")), /Preview · Files/);
+	app.press(" ", enter, "u");
+	assert.match(stripTerminalSequences(app.render().join("\n")), /Preview · Files/);
+	app.press(esc);
+	assert.equal(app.completions, 0);
+	const back = stripTerminalSequences(app.render().join("\n"));
+	assert.match(back, /\[x\] Source/);
+	assert.match(back, /› \[ \] Tests/);
+	app.press(" ");
+	assert.match(stripTerminalSequences(app.render().join("\n")), /\[x\] Tests/);
+	app.press("u");
+	assert.doesNotMatch(stripTerminalSequences(app.render().join("\n")), /\[x\] Tests/);
+	app.press("\t", "p");
+	assert.match(stripTerminalSequences(app.render().join("\n")), /Preview · Format/);
+	app.press(esc, esc);
+	assert.deepEqual((await app.result).details, { status: "cancelled", answers: [] });
+
+	const typing = open([format]);
+	typing.press(end, enter, "plan p");
+	assert.doesNotMatch(stripTerminalSequences(typing.render().join("\n")), /Preview/);
+	assert.match(stripTerminalSequences(typing.render().join("\n")), /plan p/);
+	typing.press(esc, up, "p");
+	assert.match(stripTerminalSequences(typing.render(80, 24).join("\n")), /Preview · Format/);
+	typing.press(esc, enter);
+	assert.deepEqual((await typing.result).details.answers[0], {
+		id: "format", question: format.question, selected: ["List"], custom: null,
+	});
 });
 
 test("escape and abort settle once, remove listeners and discard all partial answers", async () => {

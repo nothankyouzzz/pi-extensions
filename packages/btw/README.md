@@ -20,7 +20,10 @@ Omit the question to open the editor without making a model request. Use `/btw -
 | Select a reply | The highlighted bar marks the selected answer. Click a turn or use Tab (older) and Shift+Tab (newer). |
 | Copy selected Markdown | Alt+C |
 | Return an answer to Pi | Ctrl+Enter or Alt+I closes the window and appends the selected Markdown to the current main draft. It **does not send** the draft. |
+| Hide without discarding | Alt+H when idle. Run `/btw` to resume the same model, snapshot and draft; `/btw --clear` discards it. |
 | Stop or close | Esc stops a running reply. Press Esc when idle to discard the window. |
+
+One hidden chat can be retained in memory until a branch change, session switch, reload or exit. A separate new chat cannot overwrite it. Closing with Esc still discards the open window. Other extensions such as [pi-diff](../diff) can prefill a question; nothing goes to a model until you submit.
 
 Some terminals send plain Enter for Ctrl+Enter. Use Alt+I there. While a reply streams, you can type the next question. It is not queued automatically. Stopping or failing restores the question for editing unless you have already started a new draft. Cancelled or failed turns are excluded from follow-ups.
 

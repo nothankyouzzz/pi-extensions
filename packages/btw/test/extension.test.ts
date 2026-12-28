@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import {
-	initTheme, SessionManager, type ExtensionAPI, type ExtensionCommandContext, type RegisteredCommand,
+	createEventBus, initTheme, SessionManager, type ExtensionAPI, type ExtensionCommandContext, type RegisteredCommand,
 } from "@earendil-works/pi-coding-agent";
 import { getKeybindings, stripTerminalSequences, type Component } from "@earendil-works/pi-tui";
 import { theme } from "../../../test-utils/tui.ts";
@@ -17,8 +17,12 @@ function harness(mode = "tui") {
 	let command!: RegisteredCommand, shutdown!: () => void, window!: Component;
 	const drafts: string[] = [], notices: string[] = [], calls: string[] = [];
 	let draft = "";
+	let tree = () => {}, start = () => {};
 	const pi = {
-		on(name: string, handler: () => void) { if (name === "session_shutdown") shutdown = handler; },
+		events: createEventBus(),
+		on(name: string, handler: () => void) { if (name === "session_shutdown") shutdown = handler;
+			if (name === "session_tree") tree = handler;
+			if (name === "session_start") start = handler; },
 		registerCommand(name: string, c: RegisteredCommand) { assert.equal(name, "btw"); command = c; },
 	} as unknown as ExtensionAPI;
 	btw(pi);
@@ -51,7 +55,8 @@ function harness(mode = "tui") {
 		},
 	} as unknown as ExtensionCommandContext;
 	return {
-		notices, drafts, calls, sessionManager, shutdown,
+		notices, drafts, calls, sessionManager, shutdown, tree,
+		start: () => start(),
 		run: (args: string) => command.handler(args, ctx),
 		key: (key: string) => window.handleInput!(key),
 		draft: (text: string) => { draft = text; },
@@ -94,6 +99,44 @@ test("a fresh window bypasses an unavailable checkpoint; shutdown closes without
 	h.shutdown();
 	await opened;
 	assert.deepEqual(h.drafts, []);
+});
+
+test("hide and resume preserve side turns and the draft without a request, never across branches", async () => {
+	const h = harness();
+	const opened = h.run("why?");
+	await flush();
+	h.key("\x1b[200~next draft\x1b[201~");
+	h.key("\x1bh");
+	await opened;
+	const second = h.run("");
+	assert.match(h.draw(), /A reply/);
+	assert.match(h.draw(), /next draft/);
+	assert.equal(h.calls.length, 1);
+	h.key("\r");
+	await flush();
+	assert.match(h.calls[1], /why\?.*reply.*next draft/);
+	h.key("\x1bh");
+	await second;
+	h.tree();
+	const third = h.run("");
+	assert.doesNotMatch(h.draw(), /A reply|next draft/);
+	h.key("\x1b");
+	await third;
+});
+
+test("session start clears a hidden chat instead of resuming it", async () => {
+	const h = harness();
+	const opened = h.run("why?");
+	await flush();
+	h.key("\x1bh");
+	await opened;
+	h.start();
+	const fresh = h.run("");
+	assert.doesNotMatch(h.draw(), /A reply|why\?/);
+	assert.match(h.draw(), /Questions and replies stay out/);
+	h.key("\x1b");
+	await fresh;
+	assert.equal(h.calls.length, 1);
 });
 
 test("non-TUI mode asks once via RPC and returns the answer as a notification", async () => {

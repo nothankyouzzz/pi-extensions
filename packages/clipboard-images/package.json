@@ -19,7 +19,11 @@
     ]
   },
   "peerDependencies": {
-    "@earendil-works/pi-coding-agent": "*"
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*"
+  },
+  "dependencies": {
+    "@nothankyouzzz/pi-kit": "workspace:^"
   },
   "publishConfig": {
     "access": "public"

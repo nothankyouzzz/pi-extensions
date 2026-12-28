@@ -23,6 +23,7 @@ function fixture(t: TestContext) {
 		on(name: string, handler: (event: unknown, ctx: unknown) => unknown) { handlers.set(name, handler); },
 		getSettings: () => settings,
 		registerMarkdownTransformer(fn: typeof render) { render = fn; },
+		registerShortcut() {},
 	} as unknown as ExtensionAPI);
 	const ctx = {
 		mode: "tui", model: { input: ["text", "image"] },
@@ -51,6 +52,7 @@ function fixture(t: TestContext) {
 			return editor.getText();
 		},
 		input: (text: string) => emit("input", { source: "interactive", text }),
+		tree: () => { emit("session_tree", {}); },
 		sent: (text: string) => emit("message_start", { message: { role: "user", content: text } }),
 	};
 }
@@ -84,6 +86,15 @@ test("disabled images cancel the send instead of silently sending text", async t
 	const f = fixture(t);
 	f.settings.images.blockImages = true;
 	assert.deepEqual(await f.input(f.paste()), { action: "handled" });
+});
+
+test("a branch change during a pending handoff discards the stale attachment", async t => {
+	const f = fixture(t);
+	const text = f.paste();
+	const pending = f.input(text);
+	f.tree();
+	assert.deepEqual(await pending, { action: "handled" });
+	assert.equal(await f.input(text), undefined);
 });
 
 test("slash commands keep paths and only generated image hints are hidden", t => {
