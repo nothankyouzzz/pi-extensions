@@ -65,6 +65,15 @@ From `@nothankyouzzz/pi-contracts/preferences`, `readPreferencesFile(path)` retu
 
 Worker launchers set `PI_AGENT_ROLE=worker`. The `isWorker()` helper also recognizes legacy subagent and swarm launches. This is a UI and cost-policy hint, not an authorization check.
 
+## Optional host integrations
+
+- `/activity` exports `publishActivity`, `watchActivity`, `offerActivityPanel` and `findActivityPanel`. Send short, non-sensitive display metadata only. An activity event never starts a model turn.
+- `/side` offers a question editor through Pi's event bus; `askSideQuestion` returns false when no editor is available. Handing off a draft is not submission.
+- `/checks` offers a session-local runner for explicitly approved workspace checks. Jobs owns consent and process cleanup; Goal owns freshness. Discovery does not broadcast command text or logs.
+- `/tasks` lets the session owner expose list/claim/complete operations. The host scopes each access to specific task IDs and derives the actor from worker IPC. Session or branch changes revoke handles.
+
+These are coordination conventions between trusted local extensions, not authorization or isolation from other installed code.
+
 ## License
 
 [MIT + No Capture (MITNC-1.1)](../../LICENSE) · source available, not OSI open source. Section 2 defines the conduct-based exclusions and exceptions. The complete terms are included in the package.

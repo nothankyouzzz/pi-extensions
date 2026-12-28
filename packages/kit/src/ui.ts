@@ -3,7 +3,7 @@ import { matchesKey, stripTerminalSequences, truncateToWidth, visibleWidth, type
 
 // Preserve SGR colors, but not embedded newlines or cursor controls.
 export function singleLine(text: string): string {
-	return text.replace(/\x1b(?!\[[0-9;:]*m)|[\x00-\x1a\x1c-\x1f\x7f-\x9f]/g, " ").trim();
+	return text.replace(/\x1b(?!\[[0-9;:]*m)|[\x00-\x1a\x1c-\x1f\x7f-\x9f\p{Bidi_Control}\u2028\u2029]/gu, " ").trim();
 }
 
 /** For externally supplied labels and values. The view owns their styling. */
@@ -68,6 +68,11 @@ export function viewport(length: number, offset: number, height: number) {
 	const size = Math.max(0, height);
 	const start = Math.max(0, Math.min(offset, length - size));
 	return { start, end: Math.min(length, start + size) };
+}
+
+/** Leave the entire viewer, even from a nested preview. Never intercept editor input. */
+export function quitPanel(data: string) {
+	return matchesKey(data, "q") || matchesKey(data, "ctrl+c");
 }
 
 /** For lists, not text fields. Let the host's configured bindings win over aliases. */
@@ -160,7 +165,7 @@ export async function showReport(ctx: ExtensionCommandContext, report: Report) {
 			invalidate() { dirty = true; },
 			handleInput(data) {
 				const command = navigation(data, keys);
-				if (command === "cancel" || command === "confirm" || matchesKey(data, "q")) return done();
+				if (command === "cancel" || command === "confirm" || quitPanel(data)) return done();
 				const step = navStep(command, cached?.headers?.length ? Math.max(1, page - 1) : page);
 				if (step) offset += step;
 				else if (matchesKey(data, "home")) offset = 0;

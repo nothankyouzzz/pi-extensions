@@ -25,6 +25,30 @@
       "import": "./dist/index.js",
       "default": "./dist/index.js"
     },
+    "./selection": {
+      "types": "./dist/selection.d.ts",
+      "default": "./dist/selection.js"
+    },
+    "./history": {
+      "types": "./dist/history.d.ts",
+      "default": "./dist/history.js"
+    },
+    "./checks": {
+      "types": "./dist/checks.d.ts",
+      "default": "./dist/checks.js"
+    },
+    "./tasks": {
+      "types": "./dist/tasks.d.ts",
+      "default": "./dist/tasks.js"
+    },
+    "./side": {
+      "types": "./dist/side.d.ts",
+      "default": "./dist/side.js"
+    },
+    "./activity": {
+      "types": "./dist/activity.d.ts",
+      "default": "./dist/activity.js"
+    },
     "./statusline": {
       "types": "./dist/statusline.d.ts",
       "default": "./dist/statusline.js"

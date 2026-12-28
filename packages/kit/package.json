@@ -26,9 +26,21 @@
       "types": "./dist/format.d.ts",
       "default": "./dist/format.js"
     },
+    "./session-files": {
+      "types": "./dist/session-files.d.ts",
+      "default": "./dist/session-files.js"
+    },
+    "./visible": {
+      "types": "./dist/visible.d.ts",
+      "default": "./dist/visible.js"
+    },
     "./usage": {
       "types": "./dist/usage.d.ts",
       "default": "./dist/usage.js"
+    },
+    "./extension/*": {
+      "types": "./dist/*.d.ts",
+      "default": "./src/*.ts"
     },
     "./extension": {
       "types": "./dist/extension.d.ts",

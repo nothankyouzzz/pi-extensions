@@ -5,6 +5,7 @@ import { getKeybindings, stripTerminalSequences, visibleWidth } from "@earendil-
 import { SessionManager, type SessionEntry } from "@earendil-works/pi-coding-agent";
 import { meter, tabs, cell, singleLine, plainLine, panel, viewport, navigation, navStep, pair, relativeBar } from "../dist/ui.js";
 import { duration, tokens, money, shortPath } from "../dist/format.js";
+import { clipText, formatTime, sanitizeMessage } from "../dist/message.js";
 import { summarizeUsage } from "../dist/usage.js";
 import { assertFits, theme } from "../../../test-utils/tui.ts";
 
@@ -22,7 +23,15 @@ test("the frame and cells use terminal columns, including colored, wide and comb
 	assert.equal(cell("9", 3, "right"), "  9");
 	assert.equal(stripTerminalSequences(singleLine(text + "\nfoo\t ")), "中文 🐈 e\u0301 foo");
 	assert.equal(plainLine(text + "\x1b[2J\nfoo\t "), "中文 🐈 e\u0301 foo");
+	assert.equal(plainLine("ok\u202efake\u2028row\u2066"), "ok fake row");
 	assert.equal(tabs(theme, ["A","B"], 1), "A  B");
+});
+
+test("history and selection use the same safe text and Unicode clipping policy", () => {
+	assert.equal(sanitizeMessage("\x1b[31mA\r\n\tB\u202e\x1b[0m"), "A\n  B");
+	assert.deepEqual(clipText("A🐈", 2), { text: "A", truncated: true });
+	assert.deepEqual(clipText("A🐈", 3), { text: "A🐈", truncated: false });
+	assert.equal(formatTime(NaN), "");
 });
 
 test("paired labels preserve values or drop optional hints by terminal width", () => {
