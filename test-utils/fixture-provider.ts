@@ -44,8 +44,14 @@ export default function fixture(pi: ExtensionAPI) {
 				last.content.filter(p => p.type === "text").map(p => p.text).join("")) : "";
 			// Only the test driver can select a host call. Workers have fixed responses.
 			let call: { name: string; args: ToolCall["arguments"] } | undefined;
+			let verdict: string | undefined;
 			if (kind === "host" && input.startsWith("test:")) call = JSON.parse(input.slice(5));
-			else if (kind === "subagent" && input.includes("check-message")) {
+			else if (kind === "subagent" && input.includes("check-verifier")) {
+				call = { name: "read", args: { path: "observed.txt" } };
+			} else if (kind === "subagent" && last?.role === "toolResult" && last.toolName === "read") {
+				verdict = last.isError ? "unavailable" : JSON.stringify(last.content).includes("port=2048") ? "pass" : "mismatch";
+				log("check", { verdict });
+			} else if (kind === "subagent" && input.includes("check-message")) {
 				secondReport = true;
 				call = { name: "send_message", args: { recipient: "parent", message: "delegated ping" } };
 			} else if (secondReport && last?.role === "toolResult") {
@@ -54,7 +60,10 @@ export default function fixture(pi: ExtensionAPI) {
 			} else if (kind === "subagent" && input.includes("check-nesting")) {
 				call = { name: "invoke_subagent", args: { type_name: "self", role: "Leaf", prompt: "Report the result." } };
 			} else if (kind === "swarm" && input.includes("check-board")) {
-				call = { name: "post_message", args: { message: "shared ping" } };
+				call = { name: "swarm", args: { action: "task_claim", task_id: "t1" } };
+			} else if (kind === "swarm" && last?.role === "toolResult" && last.toolName === "swarm" && !last.isError) {
+				const claimed = JSON.stringify(last.content).includes("in_progress");
+				call = claimed ? { name: "swarm", args: { action: "task_complete", task_id: "t1" } } : { name: "post_message", args: { message: "shared ping" } };
 			}
 			log("model", { model: model.id, thinking: pi.getThinkingLevel(), call: call?.name, offered: pi.getActiveTools(),
 				reports: input.includes("delegated ping") && input.includes("second ping") });
@@ -73,7 +82,7 @@ export default function fixture(pi: ExtensionAPI) {
 					stream.push({ type: "toolcall_delta", contentIndex: 0, delta: JSON.stringify(call.args), partial: out });
 					stream.push({ type: "toolcall_end", contentIndex: 0, toolCall, partial: out });
 				} else {
-					const text = `Done (${kind}/${model.id})`;
+					const text = verdict ?? `Done (${kind}/${model.id})`;
 					out.content.push({ type: "text", text });
 					stream.push({ type: "text_start", contentIndex: 0, partial: out });
 					stream.push({ type: "text_delta", contentIndex: 0, delta: text, partial: out });

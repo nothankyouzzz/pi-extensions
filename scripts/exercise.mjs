@@ -15,7 +15,8 @@ const log = join(dir, "events.jsonl");
 const cli = fileURLToPath(new URL("./bundle/cli.js", import.meta.resolve("@earendil-works/pi-coding-agent")));
 const packed = process.argv[2];
 const plugins = ["openai", "metrics", "statusline", "clipboard-images", "session-cwd",
-	"ask-question", "btw", "context", "subagent", "swarm"];
+	"ask-question", "btw", "context", "subagent", "swarm", "activity", "doctor", "history", "jobs", "diff", "tasks",
+	"drafts", "goal", "plan", "rewind", "permissions", "actions", "memory"];
 const env = {
 	HOME: dir, PI_CODING_AGENT_DIR: agent, PI_TEST_LOG: log, PI_OFFLINE: "1",
 	PI_SKIP_VERSION_CHECK: "1", PI_WORKTREE_ROOT: join(dir, "worktrees"),
@@ -84,8 +85,15 @@ function alive(pid) {
 let failed = true;
 try {
 	const started = await until(() => trace().find(t => t.event === "start" && t.kind === "host"), "host startup");
-	for (const tool of ["ask_question", "invoke_subagent", "swarm"]) assert.ok(started.tools.includes(tool), tool);
+	for (const tool of ["ask_question", "invoke_subagent", "swarm", "pi_diagnostics"]) assert.ok(started.tools.includes(tool), tool);
+	for (const tool of ["memory_propose", "history_search_sessions"]) assert.ok(!started.tools.includes(tool), tool);
 	await tool("ask_question", { questions: [{ question: "Offline?", options: [{ label: "Yes" }, { label: "No" }] }] });
+	const diagnosis = await tool("pi_diagnostics", { names: ["/history", "context_search", "/metrics", "memory_propose"] });
+	assert.match(diagnosis, /\/history: registered \(extension\)/);
+	assert.match(diagnosis, /context_search: registered, active/);
+	assert.match(diagnosis, /\/metrics: registered \(extension\)/);
+	assert.match(diagnosis, /memory_propose: registered, inactive/);
+	console.log("Real Pi: Doctor distinguishes registered and active capabilities without enabling tools.");
 	const beforeSide = await rpc({ type: "get_messages" });
 	const cursor = events.length;
 	await rpc({ type: "prompt", message: "/btw What just happened?" });
@@ -108,7 +116,7 @@ try {
 	assert.equal(sub.thinking, "low", "worker effort differs from host");
 	assert.ok(sub.offered.includes("send_message"));
 	assert.ok(sub.id);
-	assert.ok(!sub.offered.some(t => ["write", "edit", "bash", "swarm", "invoke_subagent", "ask_question"].includes(t)));
+	assert.ok(!sub.offered.some(t => ["write", "edit", "bash", "swarm", "invoke_subagent", "ask_question", "pi_diagnostics"].includes(t)));
 	const sent = await until(() => trace().find(t => t.kind === "subagent" && t.tool === "send_message"), "worker to parent");
 	assert.ok(!sent.failed, sent.text);
 	await tool("manage_subagents", { action: "wait", timeout_ms: 10000 });
@@ -134,7 +142,9 @@ try {
 	assert.ok(!existsSync(workers[0].cwd));
 	console.log("Real Pi: session fork, nested delegation, worktree release and recursive stop passed.");
 
-	await tool("swarm", { action: "add", name: "reader", brief: "check-board" });
+	assert.match(await tool("context_search", { query: "Offline?" }), /Offline\?/);
+	assert.match(await tool("task_create", { title: "Check package" }), /t1/);
+	await tool("swarm", { action: "add", name: "reader", brief: "check-board", share_tasks: ["t1"] });
 	const member = await until(() => trace().find(t => t.kind === "swarm" && t.event === "model"), "swarm worker");
 	assert.equal(member.model, "two", "same worker default for a swarm");
 	assert.equal(member.thinking, "low", "same worker effort for a swarm");
@@ -143,15 +153,50 @@ try {
 	assert.ok(!posted.failed, posted.text);
 	await tool("swarm_wait", { timeout_ms: 10000 });
 	assert.match(await tool("read_board", {}), /shared ping/);
+	assert.match(await tool("task_get", { id: "t1" }), /@reader/);
+	assert.match(await tool("task_list", { status: "completed" }), /Check package/);
+	assert.ok(!member.offered.some(t => ["task_create", "task_update", "monitor_start", "context_search"].includes(t)));
+	console.log("Real Pi: active-branch recall and restricted worker claim/completion passed.");
 	await tool("swarm", { action: "model", name: "reader", model: "fixture/one" });
 	await tool("post_message", { message: "@reader respond again" });
 	await until(() => trace().filter(t => t.event === "model" && t.pid === member.pid).length >= 3, "mention wakes same worker");
 	await tool("swarm_wait", { timeout_ms: 10000 });
 	assert.ok(trace().some(t => t.pid === member.pid && t.model === "one"), "switched idle worker model");
 	assert.equal(JSON.parse(readFileSync(join(agent, "settings.json"), "utf8")).defaultModel, "one");
-	await tool("swarm", { action: "close" });
+	await tool("swarm", { action: "channel", op: "create", channel: "review" });
+	const receipt = JSON.parse(await tool("swarm", { action: "close", summary: "Review complete" }));
+	assert.equal(receipt.summary, "Review complete");
 	await until(() => !alive(member.pid), "swarm exit");
+	const empty = JSON.parse(await tool("read_board", {}));
+	assert.deepEqual(empty.messages, []);
+	assert.equal(empty.latest, 0);
+	const team = JSON.parse(await tool("swarm", { action: "status" }));
+	assert.deepEqual(team.workers, []);
+	assert.deepEqual(team.channels, [{ channel: "general", archived: false }]);
 	console.log("Real Pi: worker post, board read, idle model change, mention wake and close passed.");
+	// Exercise the real child process twice against the same requirement.
+	// Only the fixture owner changes the input, never the verifier.
+	const evidence = join(cwd, "observed.txt");
+	const probe = "Verify the observed port is 2048. check-verifier";
+	writeFileSync(evidence, "port=1024");
+	const { started: [verifier] } = JSON.parse(await tool("invoke_subagent",
+		{ type_name: "verifier", role: "Acceptance", prompt: probe }));
+	const check = async expected => {
+		await tool("manage_subagents", { action: "wait", conversation_ids: [verifier.id], timeout_ms: 10000 });
+		const data = trace().filter(t => t.id === verifier.id);
+		const calls = data.filter(t => t.event === "model");
+		assert.ok(calls.length >= 2 && calls.every(c => c.offered.includes("read") &&
+			!c.offered.some(name => ["bash", "edit", "write", "powershell", "invoke_subagent", "codemode"].includes(name))));
+		assert.equal(data.findLast(t => t.event === "check")?.verdict, expected);
+	};
+	await check("mismatch");
+	assert.equal(readFileSync(evidence, "utf8"), "port=1024");
+	writeFileSync(evidence, "port=2048");
+	await tool("send_message", { recipient: verifier.id, message: probe });
+	await check("pass");
+	await tool("manage_subagents", { action: "kill_all" });
+	console.log("Real Pi: read-only verifier compared the same requirement before and after the fix.");
+	assert.deepEqual(events.filter(e => e.type === "extension_error"), []);
 	failed = false;
 } finally {
 	host.stdin.end();
