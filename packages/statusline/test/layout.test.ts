@@ -123,3 +123,38 @@ test("editor drafts preserve the starting layout, hidden positions and absent ID
 	assert.deepEqual(initial.lines[0].right, presets.balanced[0].right);
 	assert.doesNotThrow(() => parseSettings(editor.layout));
 });
+
+test("named layouts validate strictly while legacy settings without layouts keep working", () => {
+	const legacy = parseSettings({
+		enabled: false,
+		lines: [{ left: ["git", "model"], right: [] }],
+		separator: " | ",
+	});
+	assert.equal(legacy.enabled, false);
+	assert.deepEqual(legacy.layouts, {});
+	assert.deepEqual(parseSettings(undefined), defaults());
+
+	const layout = { lines: [{ left: ["git"], right: ["model"] }], separator: " / " };
+	const saved = parseSettings({ enabled: false, layouts: { work: layout, home: layout } });
+	assert.equal(saved.enabled, false);
+	assert.deepEqual(saved.layouts, { work: layout, home: layout });
+	saved.layouts.work.lines[0].left.push("session");
+	assert.deepEqual(layout.lines[0].left, ["git"]);
+
+	const invalid = [
+		{ layouts: [] },
+		{ layouts: null },
+		{ layouts: "work" },
+		{ layouts: { Bad: layout } },
+		{ layouts: { "bad name": layout } },
+		{ layouts: { [""]: layout } },
+		{ layouts: { work: null } },
+		{ layouts: { work: { lines: layout.lines } } },
+		{ layouts: { work: { lines: [], separator: " · " } } },
+		{ layouts: { work: { lines: layout.lines, separator: "\n" } } },
+		{ layouts: { work: { lines: layout.lines, separator: " · ", extra: true } } },
+		{ layouts: { work: { lines: [{ left: ["git", "git"], right: [] }], separator: " · " } } },
+		{ layouts: { work: { lines: [{ left: ["#bad"], right: [] }], separator: " · " } } },
+	];
+	for (const raw of invalid) assert.throws(() => parseSettings(raw));
+});

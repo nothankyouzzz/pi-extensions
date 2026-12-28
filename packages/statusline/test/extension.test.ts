@@ -39,6 +39,7 @@ function fixture(t: TestContext) {
 	let footer: (Component & { dispose?(): void }) | undefined;
 	let editor: Component | undefined;
 	const errors: string[] = [];
+	const notices: { text: string; type: string }[] = [];
 	const tui = { terminal: { rows: 15 }, requestRender() {} };
 	const ctx = {
 		sessionManager: sm, hasUI: true, mode: "tui", model: { id: "m1", provider: "routed", reasoning: true },
@@ -52,13 +53,16 @@ function fixture(t: TestContext) {
 			custom(create: (tui: unknown, theme: Theme, keys: unknown, done: (value: unknown) => void) => Component) {
 				return new Promise(resolve => { editor = create(tui, theme, getKeybindings(), resolve); });
 			},
-			notify(text: string, type: string) { if (type !== "info") errors.push(text); },
+			notify(text: string, type: string) {
+				notices.push({ text, type });
+				if (type !== "info") errors.push(text);
+			},
 		},
 	} as unknown as ExtensionCommandContext;
 	const emit = (event: string) => handlers.get(event)!({}, ctx);
 	const run = (args = "") => command.handler(args, ctx);
 	return {
-		ctx, path, sm, statuses, emit, run, errors, data, tui,
+		ctx, path, sm, statuses, emit, run, errors, notices, data, tui,
 		render: () => footer?.render(105), key: (data: string) => editor!.handleInput!(data),
 		preview: (width = 95) => editor!.render(width),
 		click: (x: number, y: number) => editor!.handleMouse?.({ type: "click", button: "left", x, y } as TuiMouseEvent),
@@ -221,8 +225,122 @@ test("malformed or concurrently edited settings are never overwritten by the edi
 	await f.run("reload");
 	assert.match(f.render()![0], /m1 \/ high/);
 	writeFileSync(f.path, "broken");
-	await f.run("balanced");
+	const failing = f.run("balanced");
+	assert.match(f.preview().join("\n"), /statusline\.json/);
+	f.key("\r");
+	assert.match(f.preview().join("\n"), /SyntaxError/);
+	f.key("q");
+	await failing;
 	assert.equal(readFileSync(f.path, "utf8"), "broken");
 	assert.match(f.render()![0], /m1 \/ high/);
-	assert.match(f.errors[1], /statusline\.json/);
+	assert.equal(f.errors.length, 1, "the modal does not duplicate the original error in a toast");
+});
+
+test("named layouts save, list, load, delete and preserve disabled legacy settings", async t => {
+	const f = fixture(t);
+	const old = { enabled: false, lines: [{ left: ["git", "model"], right: [] }], separator: " | " };
+	writeFileSync(f.path, JSON.stringify(old));
+	f.emit("session_start");
+	assert.equal(f.render(), undefined);
+	const initialFile = readFileSync(f.path, "utf8");
+
+	await f.run("list");
+	assert.equal(readFileSync(f.path, "utf8"), initialFile);
+	assert.match(f.notices.at(-1)!.text, /No saved layouts/);
+
+	// Saving while disabled preserves enabled:false, the active layout and separator.
+	await f.run("save work");
+	const saved = JSON.parse(readFileSync(f.path, "utf8"));
+	assert.equal(saved.enabled, false);
+	assert.deepEqual(saved.lines, old.lines);
+	assert.equal(saved.separator, old.separator);
+	assert.deepEqual(saved.layouts, { work: { lines: old.lines, separator: old.separator } });
+	assert.equal(f.render(), undefined);
+	assert.match(f.notices.at(-1)!.text, /Saved layout "work"/);
+
+	// Existing names are not overwritten.
+	await f.run("minimal");
+	const beforeDuplicate = readFileSync(f.path, "utf8");
+	await f.run("save work");
+	assert.equal(readFileSync(f.path, "utf8"), beforeDuplicate);
+	assert.match(f.notices.at(-1)!.text, /already exists/);
+	await f.run("save home");
+	const listed = readFileSync(f.path, "utf8");
+	await f.run("list");
+	assert.equal(readFileSync(f.path, "utf8"), listed);
+	assert.match(f.notices.at(-1)!.text, /Saved layouts: home, work/);
+
+	// Loading restores the saved layout, enables the footer and keeps other layouts.
+	await f.run("load work");
+	const loaded = JSON.parse(readFileSync(f.path, "utf8"));
+	assert.equal(loaded.enabled, true);
+	assert.deepEqual(loaded.lines, old.lines);
+	assert.equal(loaded.separator, old.separator);
+	assert.deepEqual(Object.keys(loaded.layouts).sort(), ["home", "work"]);
+	assert.match(f.render()![0], /\(test\) \| m1/);
+
+	// Reset and off/on only change the active state, not saved layouts.
+	await f.run("reset");
+	let current = JSON.parse(readFileSync(f.path, "utf8"));
+	assert.deepEqual(current.layouts, loaded.layouts);
+	assert.equal(current.separator, " · ");
+	await f.run("off");
+	current = JSON.parse(readFileSync(f.path, "utf8"));
+	assert.equal(current.enabled, false);
+	assert.deepEqual(current.layouts, loaded.layouts);
+	await f.run("on");
+	current = JSON.parse(readFileSync(f.path, "utf8"));
+	assert.equal(current.enabled, true);
+	assert.deepEqual(current.layouts, loaded.layouts);
+
+	// Delete removes one saved layout without changing the active layout or state.
+	await f.run("delete work");
+	current = JSON.parse(readFileSync(f.path, "utf8"));
+	assert.deepEqual(Object.keys(current.layouts), ["home"]);
+	assert.equal(current.enabled, true);
+	const beforeMissing = readFileSync(f.path, "utf8");
+	await f.run("delete work");
+	assert.equal(readFileSync(f.path, "utf8"), beforeMissing);
+	assert.match(f.notices.at(-1)!.text, /No saved layout named "work"/);
+	await f.run("load work");
+	assert.equal(readFileSync(f.path, "utf8"), beforeMissing);
+	assert.match(f.notices.at(-1)!.text, /No saved layout named "work"/);
+	assert.ok(!f.errors.some(error => /statusline\.json/.test(error)));
+});
+
+test("layout commands validate names and never write on read, completion or malformed settings", async t => {
+	const f = fixture(t);
+	f.emit("session_start");
+	assert.equal(existsSync(f.path), false);
+	await f.run("list");
+	await f.run("load work");
+	await f.run("delete work");
+	await f.run("save");
+	await f.run("save Bad Name");
+	await f.run("save bad!name");
+	await f.run("on extra");
+	assert.equal(existsSync(f.path), false);
+	assert.ok(f.notices.filter(n => n.type === "warning").length >= 5);
+
+	// Completions include the layout commands and saved names without writing.
+	await f.run("save work");
+	const file = readFileSync(f.path, "utf8");
+	assert.ok((await f.complete(""))!.some(item => item.value === "save"));
+	assert.deepEqual((await f.complete("lo"))!.map(item => item.value), ["load"]);
+	assert.deepEqual(await f.complete("load "), [{ value: "load work", label: "work" }]);
+	assert.deepEqual(await f.complete("delete w"), [{ value: "delete work", label: "work" }]);
+	assert.equal(await f.complete("load work"), null);
+	assert.equal(await f.complete("save work"), null);
+	assert.equal(readFileSync(f.path, "utf8"), file);
+
+	// Malformed saved layouts are reported and never overwritten.
+	const broken = JSON.stringify({ layouts: { work: { lines: [], separator: " · " } } });
+	writeFileSync(f.path, broken);
+	for (const command of ["reload", "save second", "delete work"]) {
+		const rejected = f.run(command);
+		assert.match(f.preview().join("\n"), /statusline\.json/);
+		f.key("\x1b");
+		await rejected;
+		assert.equal(readFileSync(f.path, "utf8"), broken);
+	}
 });

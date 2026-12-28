@@ -37,7 +37,10 @@ export function registerUsage(pi: ExtensionAPI) {
 		active = ctx.mode === "tui" && !isWorker() ? ctx : undefined;
 		render();
 	}
-	pi.on("session_start", (_, ctx) => select(ctx));
+	pi.on("session_start", (_, ctx) => {
+		store.clear();
+		select(ctx);
+	});
 	pi.on("model_select", (_, ctx) => select(ctx));
 	pi.on("session_shutdown", () => {
 		store.clear();
@@ -45,7 +48,7 @@ export function registerUsage(pi: ExtensionAPI) {
 	});
 	pi.registerCommand("usage", {
 		description: "Show account limits and session usage",
-		handler: (_, ctx) => showUsage(ctx),
+		handler: (_, ctx) => showUsage(ctx, store),
 	});
 
 	return {

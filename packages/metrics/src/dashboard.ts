@@ -13,6 +13,15 @@ function median(values: number[]): number {
 	return values.length % 2 ? values[middle] : (values[middle - 1] + values[middle]) / 2;
 }
 
+export function percentile(values: readonly number[], p: number): number | undefined {
+	if (!values.length) return undefined;
+	const sorted = [...values].sort((a, b) => a - b);
+	const position = (sorted.length - 1) * p;
+	const lower = Math.floor(position);
+	const upper = Math.ceil(position);
+	return sorted[lower] + (sorted[upper] - sorted[lower]) * (position - lower);
+}
+
 export function summarize(turns: readonly Turn[]) {
 	const groups = new Map<string, Turn[]>();
 	for (const turn of turns) {
@@ -33,6 +42,33 @@ export function summarize(turns: readonly Turn[]) {
 			average: decode.length ? decode.reduce((a, b) => a + b) / decode.length : 0,
 			e2e: median(group.map(t => t.e2eTps).filter(v => v > 0)),
 			output: group.reduce((sum, t) => sum + t.outputTokens, 0),
+		};
+	});
+}
+
+export function summarizeReliability(turns: readonly Turn[]) {
+	const groups = new Map<string, Turn[]>();
+	for (const turn of turns) {
+		const key = modelKey(turn);
+		const group = groups.get(key);
+		if (group) group.push(turn);
+		else groups.set(key, [turn]);
+	}
+	return [...groups.values()].map(group => {
+		const { provider, model } = group[0];
+		const errors = group.filter(failed).length;
+		const successful = group.filter(turn => !failed(turn));
+		const ttft = successful.map(t => t.ttftMs).filter((v): v is number => v !== undefined && v > 0);
+		const total = successful.map(t => t.totalMs).filter(v => v > 0);
+		return {
+			provider, model,
+			samples: group.length,
+			failed: errors,
+			errorRate: group.length ? errors / group.length : 0,
+			ttftP50: percentile(ttft, 0.5),
+			ttftP95: percentile(ttft, 0.95),
+			totalP50: percentile(total, 0.5),
+			totalP95: percentile(total, 0.95),
 		};
 	});
 }
@@ -121,6 +157,41 @@ function summaryRows(turns: readonly Turn[], theme: Theme, width: number, ambigu
 	return { lines, wide };
 }
 
+function reliabilityRows(turns: readonly Turn[], theme: Theme, width: number) {
+	const groups = summarizeReliability(turns);
+	const lines = [withHint(theme.bold(theme.fg("accent", "Model Reliability")),
+		theme.fg("muted", "All requests · latency on successes · P95 tail"), width)];
+	if (!groups.length) return { lines: [...lines, theme.fg("dim", "No requests.")], wide: false };
+
+	const gap = width >= 90 ? "  " : " ";
+	const { row, available } = table(width, ["fill" as const, 7, 12, 6, 16, 16], gap);
+	const wide = available >= 13;
+	if (wide) {
+		lines.push(theme.fg("muted", row("Provider / model", "Samples", "Failed/Total", "Error", "TTFT P50/P95", "Total P50/P95")));
+	}
+	for (const g of groups) {
+		const name = modelName(g);
+		const rate = (g.errorRate * 100).toFixed(1) + "%";
+		const failed = `${g.failed}/${g.samples}`;
+		const ttft = `${duration(g.ttftP50)}/${duration(g.ttftP95)}`;
+		const total = `${duration(g.totalP50)}/${duration(g.totalP95)}`;
+		const errorTone = g.failed ? "error" : "muted";
+		if (!wide) {
+			lines.push(
+				withHint(name, theme.fg("dim", `${g.samples} ${g.samples === 1 ? "sample" : "samples"}`), width),
+				...wrapTextWithAnsi(
+					`Failed ${failed} · Error ${theme.fg(errorTone, rate)}`, width),
+				...wrapTextWithAnsi(
+					`TTFT P50/P95 ${theme.fg("mdLink", ttft)} · Total P50/P95 ${total}`, width),
+			);
+		} else {
+			lines.push(row(name, String(g.samples), theme.fg(errorTone, failed), theme.fg(errorTone, rate),
+				theme.fg("mdLink", ttft), total));
+		}
+	}
+	return { lines, wide };
+}
+
 function recentRows(turns: readonly Turn[], theme: Theme, width: number, ambiguous: Set<string>, details: boolean) {
 	const lines = [withHint(theme.bold(theme.fg("accent", "Recent Requests")), theme.fg("muted", "Newest first"), width)];
 	const full = width >= 97;
@@ -171,6 +242,7 @@ export async function openDashboard(
 	clear: () => void,
 ): Promise<void> {
 	let details = false;
+	let reliability = false;
 	await showReport(ctx, {
 		width: 114, maxRows: 22,
 		revision: () => history.turns,
@@ -195,7 +267,7 @@ export async function openDashboard(
 				rows.push(...section.lines);
 			};
 			const ambiguous = ambiguousModels(turns);
-			append(summaryRows(turns, theme, inner, ambiguous));
+			append(reliability ? reliabilityRows(turns, theme, inner) : summaryRows(turns, theme, inner, ambiguous));
 			rows.push(rule);
 			const recent = recentRows(turns, theme, inner, ambiguous, details);
 			const anchors = recent.anchors.map(i => rows.length + i);
@@ -203,6 +275,7 @@ export async function openDashboard(
 			return { rows: rows.map(line => pad + line), headers, anchors };
 		},
 		actions: [
+			{ key: "r", label: "reliability", run() { reliability = !reliability; } },
 			{ key: "d", label: "details", run() { details = !details; } },
 			{ key: "c", label: "clear view", run: clear },
 		],

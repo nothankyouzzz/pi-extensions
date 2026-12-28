@@ -2,16 +2,22 @@ import { join } from "node:path";
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { isWorker } from "@nothankyouzzz/pi-contracts";
 import { readPreferencesFile, writePreferencesFile } from "@nothankyouzzz/pi-contracts/preferences";
+import { showError } from "@nothankyouzzz/pi-kit/extension";
 import { editLayout } from "./editor.ts";
-import { defaults, parseSettings, presets, type Settings } from "./layout.ts";
+import { defaults, LAYOUT_NAME, parseSettings, presets, type Settings } from "./layout.ts";
 import { render } from "./render.ts";
 import { makeSource } from "./values.ts";
 
-const commands = ["on", "off", "reload", "reset", ...Object.keys(presets)];
+const commands = ["on", "off", "reload", "reset", "list", "save", "load", "delete", ...Object.keys(presets)];
+const named = new Set(["save", "load", "delete"]);
+const usage = "/statusline [" + commands.join("|") + "|<name>]";
 
 export default function statusline(pi: ExtensionAPI) {
 	const path = join(getAgentDir(), "statusline.json");
 	const load = () => parseSettings(readPreferencesFile(path));
+	const layoutNames = () => {
+		try { return Object.keys(load().layouts).sort(); } catch { return []; }
+	};
 	let settings = defaults();
 	let footer: { snapshot: ReturnType<typeof makeSource>; refresh: () => void } | undefined;
 
@@ -39,13 +45,10 @@ export default function statusline(pi: ExtensionAPI) {
 		else install(ctx);
 	}
 
-	function report(ctx: ExtensionContext, error: unknown) {
-		ctx.ui.notify(`${path}: ${error instanceof Error ? error.message : String(error)}`, "error");
-	}
-
 	pi.on("session_start", (_, ctx) => {
 		if (ctx.mode !== "tui" || isWorker()) return;
-		try { settings = load(); } catch (error) { report(ctx, error); }
+		try { settings = load(); }
+		catch { ctx.ui.notify("Could not load statusline.json. Run /statusline reload to inspect it.", "error"); }
 		apply(ctx);
 	});
 	pi.on("model_select", () => footer?.refresh());
@@ -57,23 +60,48 @@ export default function statusline(pi: ExtensionAPI) {
 	});
 
 	pi.registerCommand("statusline", {
-		description: "Preview and arrange footer components (/statusline [on|off|reload|reset|preset])",
+		description: "Preview and arrange footer components (/statusline [on|off|reload|reset|list|save|load|delete|preset])",
 		getArgumentCompletions(prefix) {
+			const lower = prefix.toLowerCase();
+			const trimmed = lower.trim();
+			if (!trimmed) return commands.map(value => ({ value, label: value }));
+			const verb = trimmed.split(/\s+/, 1)[0]!;
+			if (named.has(verb)) {
+				if (verb === "save" || !/\s/.test(lower)) return null;
+				const rest = lower.slice(lower.indexOf(verb) + verb.length).trim();
+				const names = layoutNames();
+				if (rest && names.includes(rest)) return null;
+				const matches = names.filter(name => name.startsWith(rest));
+				return matches.length ? matches.map(name => ({ value: `${verb} ${name}`, label: name })) : null;
+			}
 			// An exact match must submit on Enter, not consume the key for completion.
-			if (commands.includes(prefix)) return null;
-			const matches = commands.filter(c => c.startsWith(prefix));
+			if (commands.includes(trimmed)) return null;
+			const matches = commands.filter(c => c.startsWith(trimmed));
 			return matches.length ? matches.map(value => ({ value, label: value })) : null;
 		},
 		async handler(args, ctx) {
 			if (ctx.mode !== "tui" || !ctx.hasUI || isWorker()) throw new Error("/statusline requires interactive Pi.");
-			const action = args.trim().toLowerCase();
+			const raw = args.trim().toLowerCase();
+			const parts = raw ? raw.split(/\s+/) : [];
+			const action = parts[0] ?? "";
+			const name = parts.slice(1).join(" ");
 			if (action && !commands.includes(action)) {
-				ctx.ui.notify("Usage: /statusline [" + commands.join("|") + "]", "warning");
+				ctx.ui.notify("Usage: " + usage, "warning");
+				return;
+			}
+			if (named.has(action)) {
+				if (parts.length !== 2 || !LAYOUT_NAME.test(name)) {
+					ctx.ui.notify(`Usage: /statusline ${action} <name> (lowercase letters, digits, . _ -)`, "warning");
+					return;
+				}
+			} else if (parts.length > 1) {
+				ctx.ui.notify("Usage: " + usage, "warning");
 				return;
 			}
 			try {
 				const current = load();
 				let next: Settings;
+				let message: string | undefined;
 				if (!action) {
 					// Pi exposes branch and status data only through a footer factory.
 					// When disabled, mount temporarily for the editor and undo on cancel.
@@ -81,19 +109,51 @@ export default function statusline(pi: ExtensionAPI) {
 					const layout = await editLayout(ctx, current, footer!.snapshot);
 					if (!layout) return;
 					if (JSON.stringify(load()) !== JSON.stringify(current)) {
-						throw new Error("Settings changed while editing. Run /statusline again.");
+						return ctx.ui.notify("Settings changed while editing. Run /statusline again.", "warning");
 					}
-					next = { enabled: true, ...layout };
+					next = { enabled: true, ...layout, layouts: current.layouts };
+				} else if (action === "list") {
+					const names = Object.keys(current.layouts).sort();
+					ctx.ui.notify(names.length ? `Saved layouts: ${names.join(", ")}` : "No saved layouts.", "info");
+					return;
+				} else if (action === "save") {
+					if (current.layouts[name]) {
+						ctx.ui.notify(`Layout "${name}" already exists. Delete it first.`, "warning");
+						return;
+					}
+					next = {
+						...current,
+						layouts: { ...current.layouts, [name]: { lines: structuredClone(current.lines), separator: current.separator } },
+					};
+					message = `Saved layout "${name}"`;
+				} else if (action === "load") {
+					const saved = current.layouts[name];
+					if (!saved) {
+						ctx.ui.notify(`No saved layout named "${name}".`, "warning");
+						return;
+					}
+					next = { ...current, enabled: true, lines: structuredClone(saved.lines), separator: saved.separator };
+					message = `Loaded layout "${name}"`;
+				} else if (action === "delete") {
+					if (!current.layouts[name]) {
+						ctx.ui.notify(`No saved layout named "${name}".`, "warning");
+						return;
+					}
+					const layouts = { ...current.layouts };
+					delete layouts[name];
+					next = { ...current, layouts };
+					message = `Deleted layout "${name}"`;
 				} else if (action === "on" || action === "off") next = { ...current, enabled: action === "on" };
 				else if (action === "reload") next = current;
-				else if (action === "reset") next = defaults();
-				else next = { ...current, enabled: true, lines: presets[action] };
+				else if (action === "reset") next = { ...defaults(), layouts: current.layouts };
+				else next = { ...current, enabled: true, lines: structuredClone(presets[action]) };
 
 				if (action !== "reload") writePreferencesFile(path, next);
 				settings = next;
-				ctx.ui.notify(settings.enabled ? "Statusline updated" : "Pi footer restored", "info");
+				ctx.ui.notify(message ?? (settings.enabled ? "Statusline updated" : "Pi footer restored"), "info");
 			} catch (error) {
-				report(ctx, error);
+				await showError(ctx, { title: "Statusline unchanged", summary: "Could not read or save statusline.json.",
+					recovery: "Check the layout and file permissions, then run /statusline reload.", error });
 			} finally {
 				apply(ctx);
 			}

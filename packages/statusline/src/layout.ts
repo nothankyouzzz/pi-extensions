@@ -12,11 +12,15 @@ export interface Layout {
 
 export interface Settings extends Layout {
 	enabled: boolean;
+	layouts: Record<string, Layout>;
 }
+
+export const LAYOUT_NAME = /^[a-z0-9][a-z0-9._-]{0,31}$/;
 
 // Advertise optional components even when their publisher is absent or idle.
 export const optional = {
 	ttft: "First token", tps: "Tokens/sec", subagents: "Busy subagents", swarm: "Busy swarm workers",
+	tasks: "Task progress", jobs: "Background jobs", goal: "Goal", plan: "Plan mode",
 } as const;
 export const labels = new Map(Object.entries({
 	cwd: "Directory", git: "Git branch", session: "Session name",
@@ -44,26 +48,24 @@ export const presets: Record<string, Line[]> = {
 export const separator = " · ";
 
 export function defaults(): Settings {
-	return { enabled: true, lines: structuredClone(presets.balanced), separator };
+	return { enabled: true, lines: structuredClone(presets.balanced), separator, layouts: {} };
 }
 
 export function sides(layout: Layout) {
 	return layout.lines.flatMap(line => [line.left, line.right]);
 }
 
-export function parseSettings(raw: unknown): Settings {
-	if (raw === undefined) return defaults();
-	if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Expected a JSON object.");
-	const settings = { ...defaults(), ...raw };
-	const extra = Object.keys(settings).find(key => !["enabled", "lines", "separator"].includes(key));
-	if (extra) throw new Error(`Unknown setting: ${extra}.`);
-	if (typeof settings.enabled !== "boolean") throw new Error("enabled must be a boolean.");
-	if (typeof settings.separator !== "string" || settings.separator.length > 16 || /[\x00-\x1f\x7f-\x9f]/.test(settings.separator)) {
+function parseLayout(raw: unknown, label: string): Layout {
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error(`${label}: expected a JSON object.`);
+	const extra = Object.keys(raw).find(key => !["lines", "separator"].includes(key));
+	if (extra) throw new Error(`${label}: unknown setting: ${extra}.`);
+	const { lines, separator: sep } = raw as { lines?: unknown; separator?: unknown };
+	if (typeof sep !== "string" || sep.length > 16 || /[\x00-\x1f\x7f-\x9f]/.test(sep)) {
 		throw new Error("separator must be a short, single-line string.");
 	}
-	const { lines } = settings;
 	if (!Array.isArray(lines) || lines.length < 1 || lines.length > 2) throw new Error("Expected one or two lines.");
 	const seen = new Set<string>();
+	const clean: Line[] = [];
 	for (const line of lines) {
 		if (!line || !Array.isArray(line.left) || !Array.isArray(line.right) || Object.keys(line).length !== 2) {
 			throw new Error("Each line needs left and right arrays.");
@@ -73,6 +75,27 @@ export function parseSettings(raw: unknown): Settings {
 			if (seen.has(id)) throw new Error(`Duplicate component: ${id}.`);
 			seen.add(id);
 		}
+		clean.push({ left: [...line.left], right: [...line.right] });
 	}
-	return settings;
+	return { lines: clean, separator: sep };
+}
+
+export function parseSettings(raw: unknown): Settings {
+	if (raw === undefined) return defaults();
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Expected a JSON object.");
+	const extra = Object.keys(raw).find(key => !["enabled", "lines", "separator", "layouts"].includes(key));
+	if (extra) throw new Error(`Unknown setting: ${extra}.`);
+	const source = { ...defaults(), ...raw } as Settings;
+	if (typeof source.enabled !== "boolean") throw new Error("enabled must be a boolean.");
+	const current = parseLayout({ lines: source.lines, separator: source.separator }, "Statusline");
+	const layouts: Record<string, Layout> = {};
+	const rawLayouts = (raw as { layouts?: unknown }).layouts;
+	if (rawLayouts !== undefined) {
+		if (!rawLayouts || typeof rawLayouts !== "object" || Array.isArray(rawLayouts)) throw new Error("layouts must be an object.");
+		for (const [name, value] of Object.entries(rawLayouts)) {
+			if (!LAYOUT_NAME.test(name)) throw new Error(`Invalid layout name: ${name}.`);
+			layouts[name] = parseLayout(value, `Layout "${name}"`);
+		}
+	}
+	return { enabled: source.enabled, ...current, layouts };
 }

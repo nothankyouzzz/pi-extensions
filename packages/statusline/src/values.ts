@@ -1,7 +1,8 @@
 import type { ExtensionAPI, ExtensionContext, ReadonlyFooterDataProvider } from "@earendil-works/pi-coding-agent";
 import { footerStatuses } from "@nothankyouzzz/pi-contracts";
 import { statusline } from "@nothankyouzzz/pi-contracts/statusline";
-import { money, shortPath, summarizeUsage, tokens } from "@nothankyouzzz/pi-kit/extension";
+import { money, shortPath, tokens } from "@nothankyouzzz/pi-kit/format";
+import { summarizeUsage } from "@nothankyouzzz/pi-kit/usage";
 import { labels, optional } from "./layout.ts";
 
 export interface Snapshot {

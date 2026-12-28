@@ -24,13 +24,15 @@ The two `openai` login methods share a provider ID but keep separate speed prefe
 
 | Command | Behavior |
 | --- | --- |
-| `/usage` | Show reported quota windows, local reset times and estimated session totals across models. Close with Esc, Enter or q. |
+| `/usage` | Show reported quota windows, local reset times and estimated session totals across models. Press **t** to opt into local trend details. Close with Esc, Enter or q. |
 | `/speed` | Select a supported tier and see whether the server confirmed the most recent request. |
 | `/fast`, `/ultrafast` | Toggle that tier for the current model. Standard is the default. |
 | `/compact` | Use a native checkpoint for eligible interactive Codex GPT sessions; ordinary Pi text compaction otherwise. |
 | `/compact <focus>` | Request a portable text summary with custom instructions. |
 
 **Quota is remaining, not spent.** A footer showing `7d 19%` means 19% remains in the reported seven-day window. An empty second window is not a five-hour allowance. The footer shows the default Codex pool; the panel also lists other reported pools. Readings expire on reset or after 15 minutes. A new response refreshes them. Reload or changing accounts clears them. API cost estimates are not subscription bills.
+
+**Opt-in usage trends.** In `/usage`, press **t** to compare each live window with its previous local reading and its reset countdown. It compares windows only by a uniquely reported duration, so duplicate or missing durations are never guessed. It reports within-window remaining movement only when both readings share the same reset window; a changed or elapsed reset, a changed duration, or a higher balance is shown as a reset/restart boundary or no comparison without a direction claim. A missing reset time is reported as not reported, and a first reading has no movement. Trends bind each displayed pool to its prior reading when the panel opens, so changing login or clearing the store while it is open cannot mix accounts. Only one immutable prior pool per reading is kept in memory, bounded across pools, cleared on account or session start/shutdown, and never matches a changed or ambiguous window. Trends never persist, create timers, send requests or store prompts or tokens. The compact footer is unchanged.
 
 Speed choices are stored in Pi's `speed.json`. An accelerated request may consume more allowance or cost more. The extension respects pre-existing request tiers and does not apply the interactive preference to compaction calls, separate side sessions or workers. A selected tier is not proof of delivery.
 

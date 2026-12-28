@@ -253,6 +253,8 @@ importers:
         specifier: workspace:^
         version: link:../kit
 
+  packages/doctor: {}
+
   packages/drafts:
     dependencies:
       '@nothankyouzzz/pi-contracts':

@@ -51,13 +51,16 @@ function harness(t: TestContext, mode = "tui", worker = false) {
 			);
 		},
 	};
-	const ctx = { ui, mode, hasUI: mode === "tui" || mode === "rpc", sessionManager: { getBranch: () => branch },
+	let sessionId = "current";
+	const ctx = { ui, mode, hasUI: mode === "tui" || mode === "rpc",
+		sessionManager: { getBranch: () => branch, getSessionId: () => sessionId },
 		model: { provider: "one", id: "quick" }, thinkingLevel: "high" };
-	metrics({
+	const bind = () => metrics({
 		on(name: string, handler: (event: unknown, ctx: unknown) => void) { handlers.set(name, handler); },
 		registerCommand(name: string, command: RegisteredCommand) { commands.set(name, command.handler); },
 		appendEntry(type: string, data: unknown) { appended.push({ type, data }); },
 	} as unknown as ExtensionAPI);
+	bind();
 
 	const emit = (event: string, payload: unknown = {}) => handlers.get(event)!(payload, ctx);
 	return {
@@ -73,6 +76,14 @@ function harness(t: TestContext, mode = "tui", worker = false) {
 		},
 		finish() { emit("message_end", { message }); },
 		end() { emit("turn_end", { messageEntryId: "assistant" }); },
+		reload(nextId = sessionId) {
+			emit("session_shutdown", { reason: "reload" });
+			handlers.clear();
+			commands.clear();
+			sessionId = nextId;
+			bind();
+			emit("session_start", { reason: "reload" });
+		},
 		render(width = 116) { return overlay.render(width); },
 		key(data: string) { overlay.handleInput!(data); },
 		closed: () => closed,
@@ -105,6 +116,49 @@ test("default is in-memory only; the two statusline slots follow stream, branch 
 	h.emit("session_shutdown");
 	assert.equal(h.timers.size, 0);
 	assert.deepEqual([...h.statuses.values()], [undefined, undefined]);
+});
+
+test("reload retains completed in-memory measurements on the same branch without recording them", t => {
+	const h = harness(t);
+	h.emit("session_start");
+	h.start();
+	h.advance(200);
+	h.delta();
+	h.advance(1000);
+	h.finish();
+	h.branch.push({ type: "message", id: "assistant", parentId: null, timestamp: "", message });
+	h.end();
+	for (let i = 0; i < 2; i++) {
+		h.reload();
+		assert.equal(h.statuses.get("statusline:ttft"), "ttft 200ms");
+		assert.equal(h.statuses.get("statusline:tps"), "100 t/s");
+		assert.equal(h.timers.size, 0);
+	}
+	const entry = h.branch.pop()!;
+	h.reload();
+	assert.equal(h.statuses.get("statusline:ttft"), undefined);
+	h.branch.push(entry);
+	h.emit("session_tree");
+	assert.equal(h.statuses.get("statusline:tps"), "100 t/s");
+	h.reload("different");
+	assert.equal(h.statuses.get("statusline:tps"), undefined);
+	assert.equal(h.statuses.get("statusline:ttft"), undefined);
+	assert.equal(h.appended.length, 0);
+	assert.equal(existsSync(h.path), false);
+});
+
+test("cleared samples and live timers do not come back after reload", async t => {
+	const h = harness(t);
+	h.emit("session_start");
+	h.branch.push({ type: "message", id: "assistant", parentId: null, timestamp: "", message });
+	h.start(); h.delta(); h.finish(); h.end();
+	await h.command("clear");
+	h.start();
+	h.advance(250);
+	h.reload();
+	assert.equal(h.timers.size, 0);
+	assert.equal(h.statuses.get("statusline:ttft"), undefined);
+	assert.equal(h.statuses.get("statusline:tps"), undefined);
 });
 
 test("only first token and completion bypass the steady display clock", t => {
@@ -140,7 +194,9 @@ test("custom cadence survives preference changes and invalid timers never start"
 	for (const invalid of ["33", 15, 20.5, 1001]) {
 		writeFileSync(h.path, JSON.stringify({ refreshMs: invalid }));
 		await h.command("on");
-		assert.match(h.notices.at(-1)!, /refreshMs/);
+		assert.match(h.render().join("\n"), /Metrics unchanged/);
+		h.key("e");
+		assert.match(h.render().join("\n"), /refreshMs/);
 		h.start();
 		assert.equal(h.timers.size, 0);
 	}
@@ -214,11 +270,12 @@ test("bad preferences are visible and never overwritten by a command", async t =
 	assert.equal(h.timers.size, 0);
 	assert.match(h.notices[0], /disabled.*metrics.json/);
 	await h.command("on");
-	assert.match(h.notices.at(-1)!, /unchanged/);
+	assert.match(h.render().join("\n"), /Metrics unchanged/);
 	assert.equal(readFileSync(h.path, "utf8"), "{oops");
 	writeFileSync(h.path, '{"enabled":"false"}');
 	await h.command("persist on");
-	assert.match(h.notices.at(-1)!, /boolean/);
+	h.key("e");
+	assert.match(h.render().join("\n"), /boolean/);
 	rmSync(h.path);
 	await h.command("on");
 	h.start();

@@ -119,3 +119,32 @@ test("quota disappears on reset, route change and credential change, including l
 	assert.equal(footer, "7d 60%", "an older request cannot replace a newer snapshot");
 	callbacks.get("session_shutdown")!({}, ctx);
 });
+
+test("session start resets quota readings, trend samples and the expiry timer", t => {
+	t.mock.timers.enable({ apis: ["Date", "setTimeout"], now });
+	const callbacks = new Map<string, (e: unknown, ctx: ExtensionContext) => void>();
+	let footer: string | undefined;
+	const usage = registerUsage({
+		on(event: string, fn: () => void) { callbacks.set(event, fn); }, registerCommand() {},
+	} as unknown as ExtensionAPI);
+	const ctx = {
+		mode: "tui", model: { provider: "openai-codex", baseUrl: CODEX, api: "openai-codex-responses" },
+		ui: { setStatus(key: string, text?: string) { assert.equal(key, "provider.usage:openai-codex"); footer = text; } },
+	} as unknown as ExtensionContext;
+	callbacks.get("session_start")!({}, ctx);
+	const report = usage.begin("a")!;
+	report(fromHeaders(headers));
+	assert.equal(footer, "5h 82% · 7d 64%");
+	assert.equal(usage.getUsage(ctx.model!)?.length, 2);
+	callbacks.get("session_start")!({}, ctx);
+	assert.equal(footer, undefined);
+	assert.deepEqual(usage.getUsage(ctx.model!), []);
+	report(fromHeaders(headers));
+	assert.equal(footer, undefined, "an old callback cannot repopulate a restarted session");
+	const fresh = usage.begin("a")!;
+	fresh(fromHeaders(headers));
+	assert.equal(footer, "5h 82% · 7d 64%");
+	t.mock.timers.tick(80_001);
+	assert.equal(footer, "7d 64%", "the new session's expiry timer still fires");
+	callbacks.get("session_shutdown")!({}, ctx);
+});

@@ -1,10 +1,19 @@
-import type { SessionEntry } from "@earendil-works/pi-coding-agent";
+import type { ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { modelKey, type ModelIdentity, type Turn } from "./collector.ts";
 
 export const ENTRY_TYPE = "model-metrics-turn";
 const LIMIT = 200;
 
-function isTurn(value: unknown): value is Turn {
+// /reload replaces the extension and its module graph, not the session manager.
+// Pass only completed measurements (never callbacks, timers, messages or ctx)
+// to the next instance. A removed extension must not keep the session alive.
+type Manager = ExtensionContext["sessionManager"];
+type Handoff = { id: string; samples: [string, Turn][] };
+const slot = Symbol.for("@nothankyouzzz/pi-metrics/reload/v1");
+const shared = globalThis as typeof globalThis & { [slot]?: WeakMap<Manager, Handoff> };
+const handoffs = shared[slot] ??= new WeakMap<Manager, Handoff>();
+
+export function isTurn(value: unknown): value is Turn {
 	if (!value || typeof value !== "object") return false;
 	const t = value as Partial<Turn>;
 	const nonnegative = (n: unknown) => typeof n === "number" && Number.isFinite(n) && n >= 0;
@@ -44,6 +53,18 @@ export class History {
 	remember(messageEntryId: string, turn: Turn): void {
 		this.memory.set(messageEntryId, turn);
 		if (this.memory.size > LIMIT) this.memory.delete(this.memory.keys().next().value!);
+	}
+
+	prepareReload(manager: Manager): void {
+		if (this.memory.size) handoffs.set(manager, { id: manager.getSessionId(), samples: [...this.memory] });
+		else handoffs.delete(manager);
+	}
+
+	resumeReload(manager: Manager): void {
+		const pending = handoffs.get(manager);
+		handoffs.delete(manager);
+		if (!pending || pending.id !== manager.getSessionId()) return;
+		for (const [id, turn] of pending.samples) if (isTurn(turn)) this.remember(id, turn);
 	}
 
 	restore(branch: readonly SessionEntry[]): void {

@@ -1,12 +1,15 @@
 import { join } from "node:path";
+import { sessionFiles } from "@nothankyouzzz/pi-kit/session-files";
 import { getAgentDir, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { isWorker } from "@nothankyouzzz/pi-contracts";
 import { readPreferencesFile, writePreferencesFile } from "@nothankyouzzz/pi-contracts/preferences";
 import { statusline } from "@nothankyouzzz/pi-contracts/statusline";
+import { showError, sessionGuard } from "@nothankyouzzz/pi-kit/extension";
 import { RequestMetrics, type Progress, type Turn } from "./collector.ts";
 import { finalStatus, liveStatus, smoothRates } from "./format.ts";
 import { ENTRY_TYPE, History } from "./history.ts";
 import { openDashboard } from "./dashboard.ts";
+import { loadSavedInsights, MAX_SESSIONS, openInsights } from "./insights.ts";
 
 // One display clock. Deltas update measurements, not the render schedule.
 const FRAME_MS = 33;
@@ -33,6 +36,7 @@ function preferences(path: string): Preferences {
 
 export default function metrics(pi: ExtensionAPI) {
 	const path = join(getAgentDir(), "metrics.json");
+	const guard = sessionGuard(pi);
 	const history = new History();
 	let loaded = false;
 	let prefs = disabled;
@@ -75,14 +79,15 @@ export default function metrics(pi: ExtensionAPI) {
 		publish(ctx);
 	}
 
-	pi.on("session_start", (_event, ctx) => {
+	pi.on("session_start", (event, ctx) => {
 		if (!interactive(ctx)) return;
+		if (event.reason === "reload") history.resumeReload(ctx.sessionManager);
 		published = undefined;
 		try {
 			prefs = preferences(path);
-		} catch (error) {
+		} catch {
 			prefs = disabled;
-			ctx.ui.notify(`Metrics disabled. Check ${path}: ${error}`, "error");
+			ctx.ui.notify(`Metrics disabled. Check ${path} or run /metrics on to inspect the error.`, "error");
 		}
 		if (prefs.enabled) loadBranch(ctx);
 		publish(ctx);
@@ -96,7 +101,8 @@ export default function metrics(pi: ExtensionAPI) {
 		publish(ctx);
 	});
 
-	pi.on("session_shutdown", (_event, ctx) => {
+	pi.on("session_shutdown", (event, ctx) => {
+		if (event.reason === "reload" && interactive(ctx) && prefs.enabled) history.prepareReload(ctx.sessionManager);
 		prefs = disabled;
 		clear(ctx);
 		loaded = false;
@@ -146,7 +152,7 @@ export default function metrics(pi: ExtensionAPI) {
 				pi.appendEntry(ENTRY_TYPE, completed.turn);
 				return;
 			} catch (error) {
-				ctx.ui.notify(`Could not record metrics in this session: ${error}`, "error");
+				ctx.ui.notify("Could not save metrics for this turn. Check session storage or use /metrics persist off.", "error");
 			}
 		}
 		history.remember(messageEntryId, completed.turn);
@@ -193,7 +199,8 @@ export default function metrics(pi: ExtensionAPI) {
 			writePreferencesFile(path, next);
 			prefs = next;
 		} catch (error) {
-			ctx.ui.notify(`Metrics unchanged. Check ${path}: ${error}`, "error");
+			await showError(ctx, { title: "Metrics unchanged", summary: "Could not save your recording preference.",
+				recovery: "Check the metrics settings file and its directory permissions, then try /metrics again.", error });
 			return;
 		}
 		if (!prefs.enabled) stop();
@@ -202,6 +209,46 @@ export default function metrics(pi: ExtensionAPI) {
 		publish(ctx);
 		ctx.ui.notify(`Metrics ${prefs.enabled ? "on" : "off"} · session recording ${prefs.persist ? "on" : "off"}`, "info");
 	}
+
+	async function insights(args: string, ctx: ExtensionCommandContext) {
+		if (!interactive(ctx)) {
+			if (ctx.hasUI) ctx.ui.notify("/insights requires the interactive TUI.", "warning");
+			return;
+		}
+		const action = args.trim().toLowerCase();
+		if (!action) {
+			loadBranch(ctx);
+			return openInsights(ctx, history.turns, { scope: "branch" });
+		}
+		if (action !== "saved") {
+			ctx.ui.notify("Usage: /insights [saved]", "warning");
+			return;
+		}
+		const stamp = guard(ctx);
+		if (!stamp || stamp.signal?.aborted) return;
+		try {
+			const cwd = ctx.sessionManager.getCwd?.() ?? stamp.cwd;
+			const dir = ctx.sessionManager.getSessionDir?.();
+			const infos = dir ? await sessionFiles(dir, MAX_SESSIONS + 1, { cwd, signal: stamp.signal }) : [];
+			if (!stamp.current() || stamp.signal?.aborted) return;
+			const paths = infos.map(info => info.path);
+			const { turns, sessions, available, truncated } = loadSavedInsights(paths);
+			return openInsights(ctx, turns, { scope: "saved", sessions, availableSessions: available, truncated });
+		} catch (error) {
+			if (!stamp.current() || stamp.signal?.aborted) return;
+			await showError(ctx, { title: "Insights", summary: "Saved sessions could not be inspected.",
+				recovery: "Check session folder access, or run /insights for this branch only.", error });
+		}
+	}
+
+	pi.registerCommand("insights", {
+		description: "Local usage, latency and failure report (/insights [saved])",
+		handler: insights,
+		getArgumentCompletions(prefix: string) {
+			if (prefix === "saved") return null;
+			return "saved".startsWith(prefix) ? [{ value: "saved", label: "saved" }] : null;
+		},
+	});
 
 	const actions = ["on", "off", "toggle", "clear", "persist on", "persist off"];
 	const options = {

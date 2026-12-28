@@ -27,11 +27,22 @@ The default **Balanced** layout keeps project and model information above usage 
 
 - `/statusline minimal`, `balanced` or `performance` applies a preset immediately, keeping the separator.
 - `/statusline off` restores Pi's native footer. `/statusline on` brings your layout back. Neither affects other extensions. Use `/metrics off` to stop measuring.
-- `/statusline reset` restores Balanced and its default separator. `/statusline reload` rereads the file without reloading extensions.
+- `/statusline reset` restores Balanced and its default separator, keeping saved named layouts. `/statusline reload` rereads the file without reloading extensions.
+
+### Named layouts
+
+Save the active layout and separator under a name, then switch between saved layouts without editing the file by hand. Names are lowercase letters, digits, `.`, `_` or `-`, starting with a letter or digit, at most 32 characters.
+
+- `/statusline save <name>` stores the active layout and separator. Existing names are never overwritten; delete the name first.
+- `/statusline load <name>` applies a saved layout and enables the footer. Other saved layouts stay untouched.
+- `/statusline list` prints saved layout names in sorted order.
+- `/statusline delete <name>` removes only that saved layout. The active layout and `enabled` state stay as they are.
+
+Listing, completions, reload and cancelling the editor write nothing to disk. `statusline.json` is only updated by explicit save, load, delete, preset, on/off, reset or editor-save actions. Older files without `layouts` remain valid, including saved disabled state (`"enabled": false`). Invalid saved layouts are reported and never overwritten.
 
 ## File format
 
-Preferences live in `statusline.json` in Pi's agent directory (normally `~/.pi/agent`). No file is needed for defaults. This is the default layout:
+Preferences live in `statusline.json` in Pi's agent directory (normally `~/.pi/agent`). No file is needed for defaults. The default layout looks like this; `layouts` is optional:
 
 ```json
 {
@@ -40,7 +51,13 @@ Preferences live in `statusline.json` in Pi's agent directory (normally `~/.pi/a
     { "left": ["cwd", "git", "session"], "right": ["provider", "model", "thinking", "speed"] },
     { "left": ["context", "cache", "usage"], "right": ["ttft", "tps"] }
   ],
-  "separator": " · "
+  "separator": " · ",
+  "layouts": {
+    "work": {
+      "lines": [{ "left": ["git", "model"], "right": ["context", "usage"] }],
+      "separator": " | "
+    }
+  }
 }
 ```
 
@@ -55,6 +72,7 @@ Use one or two rows. Each row has a left and right array; each ID can appear onc
 | `speed`, `quota` | Active provider status slots. `usage` shows quota when available, otherwise nonzero estimated session cost. |
 | `ttft`, `tps` | Optional live first-token latency and throughput. [pi-metrics controls the cadence](../metrics#live-display). |
 | `subagents`, `swarm` | Optional counts of busy workers. Off in the presets; idle workers leave no placeholder. |
+| `tasks`, `jobs`, `goal`, `plan` | Optional status slots for task progress, background jobs, an active goal and plan mode. Off in the presets; inactive slots leave no placeholder. |
 | Other IDs | A component published with [pi-contracts](../contracts#compose-a-footer), e.g. `git-changes`. Live components appear in the editor even before you choose a position. |
 
 An invalid document is reported, not overwritten. Fix it and use `/statusline reload`. If replacing a combined metrics/footer extension, remove that extension before loading these packages to avoid duplicate commands and hooks.
