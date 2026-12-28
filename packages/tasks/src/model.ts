@@ -29,6 +29,9 @@ export interface Task {
 export interface TaskState {
 	tasks: Task[];
 	nextId: number;
+	archived: ReadonlyMap<string, number>;
+	batch: number;
+	autoArchive?: boolean;
 }
 
 export interface TaskPatch {
@@ -48,9 +51,9 @@ export interface CreateInput {
 }
 
 export type TaskEntry =
-	| { version: 1; action: "create"; task: Task }
-	| { version: 1; action: "update"; task: Task }
-	| { version: 1; action: "remove"; id: string };
+	| { version: 1; action: "create" | "update"; task: Task; keepOpen?: true }
+	| { version: 1; action: "remove"; id: string }
+	| { version: 1; action: "archive" };
 
 export interface Mutation {
 	state: TaskState;
@@ -79,7 +82,32 @@ const NOTES_LIMIT = 4000;
 const DEPENDENCY_LIMIT = 100;
 
 export function emptyState(): TaskState {
-	return { tasks: [], nextId: 1 };
+	return { tasks: [], nextId: 1, archived: new Map(), batch: 1 };
+}
+
+export function taskView(state: Pick<TaskState, "archived"> & { tasks: readonly Task[] }, archived = false): Task[] {
+	const items = state.tasks.filter(task => state.archived.has(task.id) === archived);
+	if (archived) items.sort((a, b) => state.archived.get(b.id)! - state.archived.get(a.id)!);
+	return items;
+}
+
+// Batches are a view over the branch log, not a second copy of the graph.
+// Replay the same boundaries even for sessions written before archives existed.
+export function fold(state: TaskState, manual = false): TaskState {
+	if (!manual && state.tasks.some(task => task.status !== "completed")) return state;
+	const completed = state.tasks.filter(task => task.status === "completed" && !state.archived.has(task.id));
+	if (!completed.length) return state;
+	const archived = new Map(state.archived);
+	for (const task of completed) archived.set(task.id, state.batch);
+	return { ...state, archived, batch: state.batch + 1 };
+}
+
+function reconcile(state: TaskState, id: string, completed: boolean): TaskState {
+	if (completed) return state.autoArchive === false ? state : fold(state);
+	if (!state.archived.has(id)) return state;
+	const archived = new Map(state.archived);
+	archived.delete(id);
+	return { ...state, archived };
 }
 
 export function isStatus(value: unknown): value is TaskStatus {
@@ -280,11 +308,11 @@ export function createTask(state: TaskState, input: CreateInput): Mutation {
 	const task = makeTask(id, title, status, owner, dependencies, notes);
 	const tasks = [...state.tasks, task];
 	validateGraph(tasks, id);
-	const next: TaskState = { tasks, nextId: state.nextId + 1 };
+	const next = reconcile({ ...state, tasks, nextId: state.nextId + 1 }, id, status === "completed");
 	return {
 		state: next,
 		task: cloneTask(task),
-		entry: { version: 1, action: "create", task: cloneTask(task) },
+		entry: { version: 1, action: "create", task: cloneTask(task), ...(state.autoArchive === false && { keepOpen: true }) },
 		changed: true,
 	};
 }
@@ -331,11 +359,11 @@ export function updateTask(state: TaskState, rawId: unknown, patch: TaskPatch): 
 	const tasks = state.tasks.slice();
 	tasks[index] = task;
 	validateGraph(tasks, id);
-	const next: TaskState = { tasks, nextId: state.nextId };
+	const next = reconcile({ ...state, tasks }, id, task.status === "completed");
 	return {
 		state: next,
 		task: cloneTask(task),
-		entry: { version: 1, action: "update", task: cloneTask(task) },
+		entry: { version: 1, action: "update", task: cloneTask(task), ...(state.autoArchive === false && { keepOpen: true }) },
 		changed: true,
 	};
 }
@@ -372,9 +400,10 @@ export function parseEntry(value: unknown): TaskEntry | undefined {
 	if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
 	const item = value as Record<string, unknown>;
 	if (item.version !== 1) return undefined;
+	if (item.action === "archive") return { version: 1, action: "archive" };
 	if (item.action === "create" || item.action === "update") {
 		const task = readTask(item.task);
-		return task ? { version: 1, action: item.action, task } : undefined;
+		return task ? { version: 1, action: item.action, task, ...(item.keepOpen === true && { keepOpen: true }) } : undefined;
 	}
 	if (item.action === "remove" && typeof item.id === "string") {
 		const id = item.id.trim();
@@ -386,38 +415,49 @@ export function parseEntry(value: unknown): TaskEntry | undefined {
 
 /** Replay only the entries on one active branch, in root-to-leaf order. */
 export function restoreState(branch: readonly SessionEntry[]): TaskState {
-	const state = emptyState();
+	let state = emptyState();
 	for (const entry of branch) {
 		if (entry.type !== "custom" || entry.customType !== ENTRY_TYPE) continue;
 		const operation = parseEntry(entry.data);
 		if (!operation) continue;
+		if (operation.action === "archive") {
+			state = fold(state, true);
+			continue;
+		}
 		if (operation.action === "remove") {
 			bumpCounter(state, operation.id);
 			state.tasks = state.tasks.filter(task => task.id !== operation.id);
+			state = fold(reconcile(state, operation.id, false));
 			continue;
 		}
 		bumpCounter(state, operation.task.id);
 		if (operation.action === "create") {
-			if (!state.tasks.some(task => task.id === operation.task.id)) state.tasks.push(operation.task);
+			if (state.tasks.some(task => task.id === operation.task.id)) continue;
+			state.tasks.push(operation.task);
 		} else {
 			const index = state.tasks.findIndex(task => task.id === operation.task.id);
-			if (index >= 0) state.tasks[index] = operation.task;
+			if (index < 0) continue;
+			state.tasks[index] = operation.task;
+		}
+		// Use the original choice on replay, never retroactively hide an earlier batch.
+		if (!operation.keepOpen || operation.task.status !== "completed") {
+			state = reconcile(state, operation.task.id, operation.task.status === "completed");
 		}
 	}
 	return state;
 }
 
-export function filterTasks(tasks: readonly Task[], filter: TaskFilter): Task[] {
+export function filterTasks(tasks: readonly Task[], filter: TaskFilter, graph = tasks): Task[] {
 	if (filter === "all") return [...tasks];
 	if (filter === "blocked") {
-		const byId = taskMap(tasks);
+		const byId = taskMap(graph);
 		return tasks.filter(task => isBlocked(task, byId));
 	}
 	return tasks.filter(task => task.status === filter);
 }
 
-export function progress(tasks: readonly Task[]): Progress {
-	const byId = taskMap(tasks);
+export function progress(tasks: readonly Task[], graph = tasks): Progress {
+	const byId = taskMap(graph);
 	const result: Progress = { total: tasks.length, completed: 0, inProgress: 0, pending: 0, blocked: 0 };
 	for (const task of tasks) {
 		if (task.status === "completed") result.completed++;

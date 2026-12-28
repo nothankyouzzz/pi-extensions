@@ -8,7 +8,7 @@ import {
 	type KeybindingsManager,
 	type TuiMouseEvent,
 } from "@earendil-works/pi-tui";
-import { cell, navStep, panel, plainLine, tabs, viewport } from "@nothankyouzzz/pi-kit/extension";
+import { cell, defineShortcuts, navStep, panel, plainLine, tabs, viewport } from "@nothankyouzzz/pi-kit/extension";
 import {
 	countHistory,
 	filterHistory,
@@ -27,7 +27,14 @@ export interface BrowserResult {
 	entry: HistoryEntry;
 }
 
+export const historyKeys = defineShortcuts("history", "History", {
+	ask: ["Alt+A", "Ask about message", "Prefill a BTW question or the main draft. In a preview, ? also works."],
+	copy: ["Alt+C", "Copy message", "Copy selected visible text to the clipboard."],
+	insert: ["Alt+I", "Quote message", "Append a quote to the main draft without sending. Ctrl+Enter also works."],
+});
+
 export interface BrowserControls {
+	bindings?: typeof historyKeys.defaults;
 	theme: Theme;
 	keys: Pick<KeybindingsManager, "matches">;
 	height(): number;
@@ -75,7 +82,7 @@ function filterLabel(filter: HistoryFilter, counts: ReturnType<typeof countHisto
 }
 
 export function createBrowser(index: HistoryIndex, controls: BrowserControls): BrowserComponent {
-	const { theme, keys } = controls;
+	const { theme, keys, bindings = historyKeys.defaults } = controls;
 	const bookmarks = new Set(index.bookmarks);
 	const input = new Input({
 		prompt: "Search ",
@@ -190,7 +197,7 @@ export function createBrowser(index: HistoryIndex, controls: BrowserControls): B
 			await controls.copy(entry.text);
 			notice = plainLine("Copied message");
 		} catch {
-			notice = plainLine("Copy failed · Alt+I inserts into the draft");
+			notice = plainLine(`Copy failed · ${bindings.insert.label} inserts into the draft`);
 		} finally {
 			copying = false;
 			if (!closed) refresh();
@@ -305,13 +312,13 @@ export function createBrowser(index: HistoryIndex, controls: BrowserControls): B
 
 	function hintText(width: number) {
 		if (notice) return notice;
-		if (expanded && controls.canSelect && width >= 60) return "↑↓ scroll  s select lines  ? ask  Alt+C copy  Alt+I insert  Esc back";
+		if (expanded && controls.canSelect && width >= 60) return `↑↓ scroll  s select lines  ? ask  ${bindings.copy.label} copy  ${bindings.insert.label} insert  Esc back`;
 		if (expanded) return width >= 70
-			? "↑↓ scroll   ? ask   Alt+C copy   Alt+I insert   Ctrl+B star   Esc back"
-			: width >= 42 ? "↑↓ scroll  ? ask  Alt+I insert  Esc back" : "↑↓  ? ask  Esc back";
-		if (width >= 88) return "↑↓ select   Tab filter   Enter preview   Alt+A ask   Alt+C copy   Alt+I insert   Ctrl+B ★";
-		return width >= 54 ? "↑↓  Tab filter  Enter preview  Alt+A ask  Ctrl+B ★  Esc" :
-			width >= 34 ? "↑↓ Tab Enter Alt+A Ctrl+B Esc" : "↑↓ Tab Enter Esc";
+			? `↑↓ scroll   ? ask   ${bindings.copy.label} copy   ${bindings.insert.label} insert   Ctrl+B star   Esc back`
+			: width >= 42 ? `↑↓ scroll  ? ask  ${bindings.insert.label} insert  Esc back` : "↑↓  ? ask  Esc back";
+		if (width >= 88) return `↑↓ select   Tab filter   Enter preview   ${bindings.ask.label} ask   ${bindings.copy.label} copy   ${bindings.insert.label} insert   Ctrl+B ★`;
+		return width >= 54 ? `↑↓  Tab filter  Enter preview  ${bindings.ask.label} ask  Ctrl+B ★  Esc` :
+			width >= 34 ? `↑↓ Tab Enter ${bindings.ask.label} Ctrl+B Esc` : "↑↓ Tab Enter Esc";
 	}
 
 	function bodyLayout(width: number, capacity: number) {
@@ -401,9 +408,9 @@ export function createBrowser(index: HistoryIndex, controls: BrowserControls): B
 				return finish(undefined);
 			}
 			if (expanded && controls.canSelect && matchesKey(data, "s")) return insertSelected("select");
-			if (matchesKey(data, "alt+a") || (expanded && matchesKey(data, "?"))) return insertSelected("ask");
-			if (matchesKey(data, "ctrl+enter") || matchesKey(data, "alt+i")) return insertSelected();
-			if (matchesKey(data, "alt+c")) {
+			if (matchesKey(data, bindings.ask.key) || (expanded && matchesKey(data, "?"))) return insertSelected("ask");
+			if (matchesKey(data, "ctrl+enter") || matchesKey(data, bindings.insert.key)) return insertSelected();
+			if (matchesKey(data, bindings.copy.key)) {
 				void copySelected();
 				return;
 			}

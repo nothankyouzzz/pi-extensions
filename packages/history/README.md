@@ -4,6 +4,8 @@ Search and recall the active Pi conversation locally. `/history` opens a searcha
 
 After building the [workspace](../../README.md), run `pi -e ./packages/history` from the repository root. For a persistent installation, use `pi install ./packages/history`, then `/reload`. Targets Pi 1.12 and Node.js 24.
 
+Use `/prefs shortcuts` to change the History Alt keys or the separate Sessions switch key. The defaults below apply until customized.
+
 ## `/history [literal query]`
 
 Open the searchable browser, optionally with a query already filled in. Matching is a case-insensitive **literal substring** search, not regex or fuzzy search. Results are newest first. The browser searches all messages on the active branch, including original user and assistant messages from before compaction.
@@ -32,8 +34,8 @@ The tools read the same shared branch-local index as `/history`. They always reb
 
 | Tool | Purpose |
 | --- | --- |
-| `context_search` | Find literal, case-insensitive matches in visible user and assistant text. Optional `role` (`all`, `user`, `assistant`) and `limit` (1–20, default 8). Returns newest-first hits with an entry id, role, timestamp, snippet and bookmark flag. |
-| `context_read` | Read one message by `id` from `context_search`. Optional `offset` and `limit` (default 4000, max 12000 characters). Text is returned in pages; `hasMore` and `truncated` describe the bounds. |
+| `context_search` | Find literal, case-insensitive matches in visible user and assistant text. Optional `role` (`all`, `user`, `assistant`) and `limit` (1–20, default 8). Pass `bookmarked: true` to restrict the search to bookmarks or use `nextOffset` as the next search `offset`. Each newest-first hit includes an entry id, role, timestamp, snippet, bookmark flag and `readOffset`. |
+| `context_read` | Read one message by `id` from `context_search`. Optional `offset` and `limit` (default 4000, max 12000 characters). Use the hit’s `readOffset` as `offset` with a small `limit` (e.g. 800) to start near the match. The read checks the active branch without copying unrelated messages. Text is returned in pages; `hasMore` and `truncated` describe the bounds. |
 | `context_stats` | Count user/assistant messages, bookmarks, truncated entries and the oldest/newest timestamps on the active branch. |
 
 Tool output is JSON text. Unknown ids, off-branch ids and blank queries return an error result instead of reading another session. Tools and commands are not registered in worker processes.
@@ -59,8 +61,8 @@ Everything in `/history` and the context tools runs locally from the current Pi 
 - `/recap` shows the latest user question, latest visible assistant reply and counts of tool results, successful edits/writes and errors on the active branch. It is a local report, not a model summary.
 - `/sessions [all]` browses saved sessions for this project (or all projects with `all`), previews visible messages on request, and asks before switching the current session. Ctrl+P persists a pin, Ctrl+A archives or restores, Ctrl+R sets a local name (submit empty to clear). Tab cycles all active, pinned and archived views. `/sessions archived` opens the archive directly. Changes are kept in `history-sessions.json` under Pi’s agent directory; they never rewrite or delete the original conversation. Preview reads up to the last 8 MiB and follows the newest leaf backwards for at most five visible messages. It can show fewer in large sessions.
 
-- [`/recall <literal>`](SEARCH.md) searches saved messages in this project. A wider search needs `/recall --all <literal>` and confirmation. Agent access requires an explicit `--history-search-agent` at startup. Visible messages may still contain sensitive text.
-- Opt in with `--recap-on-return` at startup or `/recap --recap-on-return` for one session. Resume or the first user input after five idle minutes offers a count-only notice. `/recap --no-recap-on-return` disables the notice. The full report includes pending decisions reported through Activity.
+- [`/recall <literal>`](SEARCH.md) searches saved messages in this project. A wider search needs `/recall --all <literal>` and confirmation. Agent access requires `--history-search-agent` at startup or a temporary, confirmed selection in `/prefs history`. Visible messages may still contain sensitive text.
+- Set a profile default and delay with `/prefs recap`, or opt in with `--recap-on-return` at startup or `/recap --recap-on-return` for one session. Resume or the first user input after the idle delay (five minutes by default) offers a count-only notice. `/recap --no-recap-on-return` disables the notice. The full report includes pending decisions reported through Activity.
 - In an expanded preview, press **s** with [pi-actions](../actions) installed to select a range of lines. [Context](../context) can open a preview directly by stable entry id.
 
 ## License

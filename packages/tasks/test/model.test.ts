@@ -18,6 +18,14 @@ function advance(state: TaskState, id: string, patch: Parameters<typeof updateTa
 	return updateTask(state, id, patch).state;
 }
 
+test("manual-only batches preserve the original choice on replay", () => {
+	const first = createTask({ ...emptyState(), autoArchive: false }, { title: "Keep it", status: "completed" });
+	assert.equal(first.state.archived.size, 0);
+	assert.equal(restoreState([entry(first.entry)]).archived.size, 0);
+	const after = restoreState([entry(first.entry), entry({ version: 1, action: "archive" })]);
+	assert.equal(after.archived.get("t1"), 1);
+});
+
 test("create normalizes text, assigns stable IDs and records a create entry", () => {
 	const first = createTask(emptyState(), {
 		title: "  Build\n parser  ",

@@ -9,7 +9,7 @@ import { Type } from "typebox";
 import { isWorker } from "@nothankyouzzz/pi-contracts";
 import { visibleMessage } from "./history.ts";
 import { createSearchPanel } from "./search-ui.ts";
-import { showError, sessionGuard } from "@nothankyouzzz/pi-kit/extension";
+import { offerSettings, sessionTool, showError, sessionGuard } from "@nothankyouzzz/pi-kit/extension";
 import { excerpt, formatTime, sanitizeLine } from "./text.ts";
 
 export const SEARCH_AGENT_FLAG = "history-search-agent";
@@ -310,10 +310,11 @@ export function registerSearch(pi: ExtensionAPI, deps: SearchDeps = defaultSearc
 	let agentRegistered = false;
 	const agentOptedIn = () => pi.getFlag?.(SEARCH_AGENT_FLAG) === true;
 	const ensureAgentTool = () => {
-		if (agentRegistered || !agentOptedIn()) return;
+		if (agentRegistered) return;
 		agentRegistered = true;
 		pi.registerTool({
 			name: SEARCH_AGENT_TOOL,
+			defaultActive: agentOptedIn(),
 			label: "Search project sessions",
 			description: "Search visible user and assistant text in this project's saved sessions only. Literal, case-insensitive substring matching. Newest sessions and messages first. Excludes hidden thinking, tool calls and results, shell entries, summaries and extension messages. Returns citations with the stable session path and entry id plus a short snippet. Never reads other projects or modifies sessions.",
 			promptSnippet: "Search this project's saved sessions for visible user or assistant text",
@@ -359,8 +360,12 @@ export function registerSearch(pi: ExtensionAPI, deps: SearchDeps = defaultSearc
 			},
 		});
 	};
-	pi.on("session_start", ensureAgentTool);
-	ensureAgentTool();
+	const access = sessionTool(pi, SEARCH_AGENT_TOOL, "Search saved sessions",
+		"Let the agent read matching visible messages and session paths from other saved conversations in this project.", ensureAgentTool, agentOptedIn);
+	offerSettings(pi, { id: "history", category: "context", items: () => [access()] });
+	const fromFlag = () => { if (agentOptedIn()) ensureAgentTool(); };
+	pi.on("session_start", fromFlag);
+	fromFlag();
 
 	pi.registerCommand("recall", {
 		description: "Search visible text across this project's saved sessions (/recall [--all] <literal>)",

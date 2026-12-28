@@ -140,6 +140,22 @@ test("host registers /history and context tools; worker registers no commands or
 	assert.equal(worker.handlers.size, 0);
 });
 
+test("search pages and source offsets locate long visible text without replaying unrelated messages", async t => {
+	const h = harness(t);
+	const first = await h.callTool("context_search", { query: "alpha", limit: 1 });
+	const second = await h.callTool("context_search", { query: "alpha", offset: first.json.nextOffset });
+	assert.deepEqual(second.json.hits.map((hit: { id: string }) => hit.id), [h.ids.answer, h.ids.user]);
+	assert.equal((await h.callTool("context_search", { query: "alpha", bookmarked: true })).json.total, 0);
+	const id = h.session.appendMessage({ role: "user", content: "İ".repeat(5000) + "NEEDLE!" + "猫".repeat(5000), timestamp: 7 });
+	const hit = (await h.callTool("context_search", { query: "needle" })).json.hits[0];
+	assert.equal(hit.id, id);
+	const read = await h.callTool("context_read", { id, offset: hit.readOffset, limit: 150 });
+	assert.match(read.json.text, /NEEDLE!/);
+	assert.equal(read.json.text.length, 150);
+	h.session.branch(h.ids.user);
+	assert.equal((await h.callTool("context_read", { id })).isError, true);
+});
+
 test("agent tools search, read and count only visible branch text, with fresh branch state", async (t) => {
 	const h = harness(t);
 	const search = await h.callTool("context_search", { query: "alpha" });

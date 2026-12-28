@@ -1,7 +1,7 @@
 import { offerActivityPanel, watchActivity, type Activity } from "@nothankyouzzz/pi-contracts/activity";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, SessionEntry, Theme } from "@earendil-works/pi-coding-agent";
 import { wrapTextWithAnsi } from "@earendil-works/pi-tui";
-import { showReport } from "@nothankyouzzz/pi-kit/extension";
+import { choices, offerSettings, offOn, showReport } from "@nothankyouzzz/pi-kit/extension";
 import { visibleMessage } from "./history.ts";
 import { clipText, formatTime, sanitizeLine } from "./text.ts";
 
@@ -92,11 +92,18 @@ function summaryLine(data: RecapData, decisions: number) {
 }
 
 export function registerRecap(pi: ExtensionAPI, options: RecapOptions = {}) {
-	const idleMs = Math.max(0, options.idleMs ?? RECAP_IDLE_MS);
+	const prefs = choices("recap", { enabled: offOn, delay: ["5 min", "1 min", "15 min", "30 min", "60 min"] });
+	const idleMs = () => Math.max(0, options.idleMs ?? (parseInt(prefs.get("delay")) * 60_000));
 	const now = options.now ?? (() => Date.now());
 	const activities = new Map<string, Activity>();
 	let enabled = false, started = false, idleSince: number | undefined, lastOfferedKey: string | undefined;
 	let unwatch: (() => void) | undefined;
+
+	offerSettings(pi, { id: "recap", category: "context", items: () => [
+		prefs.item("enabled", "Recap on return", "Offer local counts on resume or after an idle period. The launch flag overrides this default.",
+			undefined, value => { enabled = value === "On"; }),
+		prefs.item("delay", "Recap idle time", "Minimum time away before the return hint."),
+	] });
 
 	function recordActivity(item: Activity) {
 		const key = item.source + "\0" + item.id;
@@ -193,7 +200,7 @@ export function registerRecap(pi: ExtensionAPI, options: RecapOptions = {}) {
 		attach();
 		if (started) activities.clear();
 		started = true;
-		enabled = typeof pi.getFlag === "function" && pi.getFlag(RECAP_ON_RETURN_FLAG) === true;
+		enabled = prefs.get("enabled") === "On" || pi.getFlag?.(RECAP_ON_RETURN_FLAG) === true;
 		idleSince = undefined;
 		// "startup" is the first runtime; it resumes when the branch already has messages.
 		if (event.reason === "resume" || event.reason === "startup") offer(ctx, "resume");
@@ -219,7 +226,7 @@ export function registerRecap(pi: ExtensionAPI, options: RecapOptions = {}) {
 		if (!enabled || event.source === "extension" || event.streamingBehavior) return;
 		const since = idleSince;
 		idleSince = undefined;
-		if (since === undefined || now() - since < idleMs) return;
+		if (since === undefined || now() - since < idleMs()) return;
 		offer(ctx, "idle");
 	});
 }

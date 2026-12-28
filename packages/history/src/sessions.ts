@@ -4,7 +4,7 @@ import type { ExtensionAPI, SessionInfo } from "@earendil-works/pi-coding-agent"
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { Input, matchesKey, wrapTextWithAnsi, type KeybindingsManager } from "@earendil-works/pi-tui";
 import { isWorker } from "@nothankyouzzz/pi-contracts";
-import { showError, sessionGuard, cell, navStep, panel, plainLine, viewport } from "@nothankyouzzz/pi-kit/extension";
+import { defineShortcuts, showError, sessionGuard, cell, navStep, panel, plainLine, viewport } from "@nothankyouzzz/pi-kit/extension";
 import { visibleMessage } from "./history.ts";
 import {
 	loadSessionPrefs, normalizeSessionName, saveSessionPrefs, validSessionId,
@@ -67,14 +67,19 @@ export function readVisiblePreview(path: string, limit = PREVIEW_MESSAGES): Sess
 	return messages.reverse();
 }
 
+const sessionKeys = defineShortcuts("sessions", "Sessions", {
+	switch: ["Alt+S", "Switch session", "Ask for confirmation before opening the selected saved session."],
+});
+
 type PanelControls = {
+	bindings: typeof sessionKeys.defaults;
 	sessions: SessionInfo[]; allProjects: boolean; initialFilter: Filter; theme: Parameters<typeof panel>[0]["theme"];
 	keys: Pick<KeybindingsManager, "matches">; height(): number; redraw(): void;
 	prefs: SessionPrefs; setPref(id: string, change: PrefChange): boolean;
 	preview(path: string): SessionPreviewMessage[]; done(action?: SessionAction): void;
 };
 function createPanel(controls: PanelControls) {
-	const { sessions, allProjects, initialFilter, theme, keys, prefs, setPref } = controls;
+	const { sessions, allProjects, initialFilter, theme, keys, prefs, setPref, bindings } = controls;
 	const input = new Input({ prompt: "Search ", placeholder: "Filter sessions by name or first message…",
 		placeholderStyle: text => theme.fg("dim", text) });
 	let filter: Filter = initialFilter;
@@ -165,7 +170,7 @@ function createPanel(controls: PanelControls) {
 			offset = range.start; page = Math.max(1, range.end - range.start);
 			body = lines.slice(range.start, range.end);
 			title = `Sessions · Preview · ${titleOf(preview.session, prefs)}${lines.length > page ? ` · ${range.start + 1}–${range.end}/${lines.length}` : ""}`;
-			hint = "↑↓ scroll · Esc back · Alt+S switch";
+			hint = `↑↓ scroll · Esc back · ${bindings.switch.label} switch`;
 		} else {
 			rebuild(false);
 			const listRows = Math.max(0, capacity - 2), range = viewport(visible.length, selected - Math.floor(listRows / 2), listRows);
@@ -188,9 +193,9 @@ function createPanel(controls: PanelControls) {
 				} else for (let i = range.start; i < range.end; i++) body.push(row(visible[i], i === selected, inner));
 			}
 			title = `Sessions${allProjects ? " · All projects" : ""} · ${visible.length}`;
-			hint = inner >= 84 ? "↑↓ · Enter preview · Alt+S switch · ^P pin · ^A archive · ^R rename · Tab filter · Esc"
+			hint = inner >= 84 ? `↑↓ · Enter preview · ${bindings.switch.label} switch · ^P pin · ^A archive · ^R rename · Tab filter · Esc`
 				: inner >= 48 ? "Enter view · ^P pin · ^A archive · ^R name · Tab"
-					: inner >= 28 ? "↑↓ Enter Alt+S ^P ^A ^R Tab Esc" : "↑↓ Ent ^S ^P ^A ^R Tab Esc";
+					: inner >= 28 ? `↑↓ Enter ${bindings.switch.label} ^P ^A ^R Tab Esc` : `↑↓ ${bindings.switch.label} Tab Esc`;
 		}
 		return panel({ theme, width, title, body: body.slice(0, capacity), hint }).slice(0, height);
 	};
@@ -206,7 +211,7 @@ function createPanel(controls: PanelControls) {
 			const key = nav(data);
 			if (preview) {
 				if (key === "cancel") return leavePreview();
-				if (matchesKey(data, "alt+s")) return finish({ type: "switch", session: preview.session });
+				if (matchesKey(data, bindings.switch.key)) return finish({ type: "switch", session: preview.session });
 				const step = navStep(key, page);
 				if (step) { offset = Math.max(0, offset + step); controls.redraw(); }
 				return;
@@ -233,7 +238,7 @@ function createPanel(controls: PanelControls) {
 				if (selectedSession) finish({ type: "rename", session: selectedSession });
 				return;
 			}
-			if (matchesKey(data, "alt+s")) return selectedSession ? finish({ type: "switch", session: selectedSession }) : undefined;
+			if (matchesKey(data, bindings.switch.key)) return selectedSession ? finish({ type: "switch", session: selectedSession }) : undefined;
 			const step = navStep(key, page);
 			if (step) { move(step); return controls.redraw(); }
 			input.handleInput(data); rebuild(true); controls.redraw();
@@ -255,6 +260,7 @@ export function registerSessions(pi: ExtensionAPI, deps: SessionsDeps = {
 	preview: path => readVisiblePreview(path),
 }) {
 	if (isWorker()) return;
+	const bindings = sessionKeys.register(pi);
 	let active: { close(): void } | undefined;
 	const guard = sessionGuard(pi, () => { const panel = active; active = undefined; panel?.close(); });
 	pi.registerCommand("sessions", {
@@ -331,6 +337,7 @@ export function registerSessions(pi: ExtensionAPI, deps: SessionsDeps = {
 			try {
 				action = await ctx.ui.custom<SessionAction | undefined>((tui, theme, keys, done) => {
 					const component = createPanel({
+						bindings: bindings(),
 						sessions, allProjects, initialFilter: archivedOnly ? "archived" : "all", theme, keys,
 						prefs, setPref: applyPref, preview: deps.preview,
 						height: () => Math.max(1, tui.terminal.rows - 2), redraw: () => tui.requestRender(),

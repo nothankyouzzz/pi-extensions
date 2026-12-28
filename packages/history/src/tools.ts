@@ -4,6 +4,7 @@ import {
 	countHistory,
 	indexBranch,
 	readHistoryEntry,
+	readOffset,
 	roleLabel,
 	searchHistory,
 	visibleMessage,
@@ -24,6 +25,8 @@ export const searchParameters = Type.Object({
 		description: "Literal text to find, case-insensitive. Regex characters are ordinary text.",
 	}),
 	role: Type.Optional(role),
+	offset: Type.Optional(Type.Integer({ minimum: 0, description: "Matching entries to skip, newest first." })),
+	bookmarked: Type.Optional(Type.Boolean({ description: "Only bookmarked messages." })),
 	limit: Type.Optional(Type.Integer({
 		minimum: 1,
 		maximum: 20,
@@ -73,7 +76,7 @@ export function registerContextTools(pi: ExtensionAPI) {
 	pi.registerTool<typeof searchParameters>({
 		name: "context_search",
 		label: "Search history",
-		description: "Search visible user and assistant text on the active conversation branch, including original messages before compaction. Literal, case-insensitive substring matching. Newest first. Excludes hidden thinking, signatures, tool calls and results, shell entries, summaries and extension messages. Returns bounded snippets; use context_read with an entry id for full text.",
+		description: "Search visible user and assistant text on the active conversation branch, including original messages before compaction. Literal, case-insensitive substring matching. Newest first. Excludes hidden thinking, signatures, tool calls and results, shell entries, summaries and extension messages. Returns bounded snippets. Use context_read with the hit id and its readOffset as offset for a focused excerpt.",
 		promptSnippet: "Search earlier user and assistant messages in this conversation",
 		parameters: searchParameters,
 		executionMode: "sequential",
@@ -84,7 +87,8 @@ export function registerContextTools(pi: ExtensionAPI) {
 			const limit = Math.max(1, Math.min(20, Math.trunc(args.limit ?? 8)));
 			const roleFilter: RoleFilter = args.role ?? "all";
 			const index = indexBranch(ctx.sessionManager.getBranch());
-			const { total, entries } = searchHistory(index, { query, role: roleFilter, limit });
+			const offset = args.offset ?? 0;
+			const { total, entries } = searchHistory(index, { query, role: roleFilter, limit, offset, bookmarked: args.bookmarked });
 			return jsonResult({
 				query,
 				role: roleFilter,
@@ -96,10 +100,12 @@ export function registerContextTools(pi: ExtensionAPI) {
 					role: entry.role,
 					...(entry.timestamp !== undefined ? { timestamp: timestampIso(entry.timestamp) } : {}),
 					snippet: excerpt(entry.text, query, 180),
+					readOffset: readOffset(entry, query),
 					bookmarked: index.bookmarks.has(entry.id),
 					...(entry.truncated ? { truncated: true } : {}),
 				})),
-				...(total > entries.length ? { hint: "Use context_read with an id to read a message, or narrow the query." } : {}),
+				...(total > offset + entries.length ? { nextOffset: offset + entries.length,
+					hint: "Use context_read with a hit id and readOffset, or repeat context_search with offset=nextOffset." } : {}),
 			});
 		},
 	});
@@ -114,7 +120,7 @@ export function registerContextTools(pi: ExtensionAPI) {
 		async execute(_callId, args, signal, _onUpdate, ctx) {
 			signal?.throwIfAborted();
 			const id = sanitizeLine(args.id).trim();
-			const index = indexBranch(ctx.sessionManager.getBranch());
+			const index = indexBranch(ctx.sessionManager.getBranch(), id);
 			const entry = readHistoryEntry(index, id, { offset: args.offset, limit: args.limit });
 			if (!entry) {
 				return errorResult(`No message with id "${sanitizeLine(id)}" on the active branch. Use context_search to find current entry ids.`);

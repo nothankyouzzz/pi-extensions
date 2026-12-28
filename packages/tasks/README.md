@@ -1,16 +1,23 @@
 # @nothankyouzzz/pi-tasks
 
-A small local task checklist for a Pi session: titles, three statuses, optional owner, notes and real dependency checks. Use `/tasks` in the interactive TUI or let the coordinator model call `task_create`, `task_list`, `task_get` and `task_update`. The extension starts no work, makes no model requests and writes no files.
+A small local task checklist for a Pi session: titles, three statuses, optional owner, notes and real dependency checks. Use `/tasks` in the interactive TUI or let the coordinator model call `task_create`, `task_list`, `task_get`, `task_update` and `task_archive`. The extension starts no work, makes no model requests and writes no files.
 
 ## Commands and tools
 
 | Entry | Effect |
 | --- | --- |
 | `/tasks [all\|pending\|in_progress\|completed\|blocked]` | Open the checklist with an optional initial filter. In RPC or print mode prints the same text report instead. |
+| `/tasks archived` | Browse finished batches, newest batch first. In the panel, **a** toggles the archive. |
+| `/tasks archive` · `task_archive {}` | Move just the completed items in a mixed batch to the archive early. Never deletes data. |
+| `/tasks restore t2` | Reopen one archived task as pending. Equivalently press **s** there, or use `task_update` with that ID and `status: "pending"`. Normal dependency checks apply. |
 | `task_create` | Create a task: `title` (required), optional `status`, `owner`, `notes`, `dependencies`. |
-| `task_list` | List tasks, optionally filtered by `status`, `owner` (case-insensitive) or `blocked` (`true`/`false`). Returns `limit` tasks (default 20, max 50) from `offset` (default 0); when more match, the response shows the range, includes `pagination.nextOffset` in `details`, and explains how to request the next page. List responses are bounded and omit notes; use `task_get` for one task's full details, including tasks outside the current page. |
+| `task_list` | List current work (or previous batches with `archived: true`), optionally filtered by `status`, `owner` (case-insensitive) or `blocked` (`true`/`false`). Returns `limit` tasks (default 20, max 50) from `offset` (default 0); when more match, the response shows the range, includes `pagination.nextOffset` in `details`, and explains how to request the next page. List responses are bounded and omit notes; use `task_get` for one task's full details, including tasks outside the current page. |
 | `task_get` | Show one task with owner, dependencies and their statuses, dependents and notes. |
 | `task_update` | Change `title`, `status`, `owner`, `notes` or `dependencies` (replaces the list). An empty `owner` or `notes` clears it; an empty `dependencies` clears blockers. |
+
+While any task is unfinished, the panel keeps its completed siblings and progress visible. By default, when all are done the batch closes automatically: the live panel, footer and activity clear. The next task starts a fresh batch. The archive is a view, not a separate graph. Completed dependencies still satisfy new tasks, and `task_get` and explicit worker shares still resolve the same IDs. For compatibility, `task_list` with `status: "completed"` searches across batches unless `archived` is explicitly true or false.
+
+Change the default `/tasks` filter or turn off automatic archiving in `/prefs tasks`. This affects future completions, not the archive in old sessions. Explicit `/tasks archive` still works.
 
 Task IDs are short stable strings such as `t1`, `t2`. New IDs increment on the active branch; a removed ID is not reused on the same branch.
 
@@ -38,7 +45,7 @@ Narrow terminals and CJK text use terminal column width, not string length; line
 
 ## Storage and session lifecycle
 
-Changes are saved as Pi custom session entries with custom type `tasks`. Each entry is versioned (`version: 1`) and records one `create`, `update` or `remove` operation with the resulting task snapshot; no prompts, tool output or notes are copied elsewhere.
+Changes are saved as Pi custom session entries with custom type `tasks`. Each entry is versioned (`version: 1`) and records one `create`, `update`, `remove` or explicit `archive` operation. Automatic boundaries are inferred during replay, including for old sessions, without rewriting the log. No prompts, tool output or notes are copied elsewhere.
 
 - On `session_start`, `session_tree` and `session_compact`, the checklist is rebuilt by replaying only the entries on the active branch (`sessionManager.getBranch()`), in root-to-leaf order. This covers reload, `/tree`, compaction, `/fork`/`/clone` and resumed sessions. Branch switches revoke the shared worker service handle and offer a fresh one for the new branch; compaction keeps the same handle.
 - Compaction entries are ignored, so tasks created before a compaction boundary remain part of the active branch checklist after reload.

@@ -2,7 +2,7 @@ import type { Theme } from "@earendil-works/pi-coding-agent";
 import { matchesKey, visibleWidth, wrapTextWithAnsi, type Component, type KeybindingsManager } from "@earendil-works/pi-tui";
 import { cell, meter, navigation, navStep, pair, panel, plainLine, tabs, quitPanel, viewport } from "@nothankyouzzz/pi-kit/extension";
 import {
-	FILTERS, FILTER_LABELS, filterTasks, isBlocked, progress, taskMap,
+	FILTERS, FILTER_LABELS, filterTasks, isBlocked, progress, taskMap, taskView,
 	type Task, type TaskFilter, type TaskStatus,
 } from "./model.ts";
 
@@ -13,6 +13,7 @@ export interface TasksPanelControls {
 	redraw(): void;
 	close(): void;
 	tasks(): readonly Task[];
+	archives?(): ReadonlyMap<string, number>;
 	updateStatus(id: string, status: TaskStatus): { ok: true } | { ok: false; message: string };
 }
 
@@ -116,10 +117,14 @@ function detailRows(task: Task, tasks: readonly Task[], inner: number, theme: Th
 	return rows;
 }
 
-export function createTasksPanel(controls: TasksPanelControls, initial: TaskFilter = "all", taskId?: string): Component & { dispose(): void } {
+export function createTasksPanel(controls: TasksPanelControls, initial: TaskFilter = "all", taskId?: string, archived = false): Component & { dispose(): void } {
 	const { theme, keys } = controls;
 	let filter: TaskFilter = initial;
-	let selected = taskId ? controls.tasks().findIndex(task => task.id === taskId) : 0;
+	function visible() {
+		const batches = controls.archives?.();
+		return batches ? taskView({ tasks: controls.tasks(), archived: batches }, archived) : controls.tasks();
+	}
+	let selected = taskId ? visible().findIndex(task => task.id === taskId) : 0;
 	let offset = 0;
 	let detail = !!taskId && selected >= 0;
 	selected = Math.max(0, selected);
@@ -130,7 +135,7 @@ export function createTasksPanel(controls: TasksPanelControls, initial: TaskFilt
 	let detailPage = 1;
 
 	function list(): Task[] {
-		return filterTasks(controls.tasks(), filter);
+		return filterTasks(visible(), filter, controls.tasks());
 	}
 
 	function moveSelection(delta: number) {
@@ -241,7 +246,14 @@ export function createTasksPanel(controls: TasksPanelControls, initial: TaskFilt
 				return;
 			}
 			if (matchesKey(data, "d")) toggleDetails();
-			else if (matchesKey(data, "f")) cycleFilter();
+			else if (matchesKey(data, "a") && controls.archives) {
+				archived = !archived;
+				filter = "all";
+				selected = offset = detailOffset = 0;
+				detail = false;
+				notice = "";
+				controls.redraw();
+			} else if (matchesKey(data, "f")) cycleFilter();
 			else if (matchesKey(data, "s")) cycleStatus();
 			else if (matchesKey(data, "home")) {
 				if (detail) detailOffset = 0;
@@ -282,9 +294,10 @@ export function createTasksPanel(controls: TasksPanelControls, initial: TaskFilt
 			const inner = Math.max(1, width - (framed ? 4 : 0));
 			const capacity = Math.max(1, height - (framed ? 3 : 0));
 			const tasks = controls.tasks();
-			const items = filterTasks(tasks, filter);
+			const viewTasks = visible();
+			const items = filterTasks(viewTasks, filter, tasks);
 			if (selected >= items.length) selected = Math.max(0, items.length - 1);
-			const p = progress(tasks);
+			const p = progress(viewTasks, tasks);
 
 			if (detail && !items[selected]) {
 				detail = false;
@@ -306,7 +319,8 @@ export function createTasksPanel(controls: TasksPanelControls, initial: TaskFilt
 					.filter(Boolean).join(" · ");
 				const tiny = ["↑↓", ...(more ? ["PgDn"] : []), "Enter", "s", "Esc"].join(" ");
 				const hint = notice ? theme.fg("warning", notice) : pickHint(inner, full, short, tiny);
-				const title = `Tasks · ${task.id} · ${statusLabel(task.status)}`;
+				const title = `Tasks · ${task.id} · ${statusLabel(task.status)}` +
+					(archived ? " · Archived batch " + controls.archives?.().get(task.id) : "");
 				return framed ? panel({ theme, width, title, body, hint }) : body;
 			}
 
@@ -333,14 +347,17 @@ export function createTasksPanel(controls: TasksPanelControls, initial: TaskFilt
 				push(progressLine);
 			}
 
-			const title = p.total > 0
+			const title = archived ? `Archived · ${p.total} tasks` : p.total > 0
 				? `Tasks · ${p.completed}/${p.total} done${filter !== "all" ? " · " + FILTER_LABELS[filter] : ""}`
 				: "Tasks";
 			let body: string[];
 			let visibleCount = 0;
 
 			if (!p.total) {
-				const lines = wrapTextWithAnsi(theme.fg("muted", "No tasks yet. Use task_create to add one."), inner);
+				const n = controls.archives?.().size;
+				const empty = archived ? "No archived tasks. Press a for current work."
+					: n ? `No current tasks. ${n} archived · Press a to review.` : "No tasks yet. Use task_create to add one.";
+				const lines = wrapTextWithAnsi(theme.fg("muted", empty), inner);
 				body = lines.slice(0, capacity).map(line => cell(line, inner));
 				const hint = notice ? theme.fg("warning", notice) : "Esc close";
 				return framed ? panel({ theme, width, title, body, hint }) : body;
@@ -367,9 +384,10 @@ export function createTasksPanel(controls: TasksPanelControls, initial: TaskFilt
 			}
 
 			const range = items.length > pageRows ? `${offset + 1}–${offset + visibleCount}/${items.length}` : "";
-			const full = [range, "↑↓ select", "f filter", "Enter details", "s status", "Esc close"]
+			const full = [range, "↑↓ select", "f filter", "Enter details", archived ? "s reopen" : "s status",
+				controls.archives ? (archived ? "a current" : "a archived") : "", "Esc close"]
 				.filter(Boolean).join("   ");
-			const short = [range, "↑↓", "f filter", "Enter", "s", "Esc"]
+			const short = [range, "↑↓", "f filter", "Enter", "s", controls.archives ? "a" : "", "Esc"]
 				.filter(Boolean).join(" · ");
 			const tiny = [range, "↑↓", "f", "Enter", "s", "Esc"].filter(Boolean).join(" ");
 			const hint = notice ? theme.fg("warning", notice) : pickHint(inner, full, short, tiny);

@@ -1,5 +1,5 @@
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { plainLine } from "@nothankyouzzz/pi-kit/extension";
+import { offerSettings, plainLine, sessionTool } from "@nothankyouzzz/pi-kit/extension";
 import { isWorker } from "@nothankyouzzz/pi-contracts";
 import { Type } from "typebox";
 import { createMemoryBrowser, type MemoryBrowserAction, type MemoryBrowserComponent } from "./browser.ts";
@@ -102,6 +102,8 @@ function jsonResult(data: unknown, isError = false) {
 export default function memory(pi: ExtensionAPI) {
 	if (isWorker()) return;
 
+	const proposalAccess = sessionTool(pi, "memory_propose", "Memory proposals",
+		"Allow the agent to queue project notes on disk. A person still reviews every note in /memory.");
 	let active: MemoryBrowserComponent | undefined;
 	let generation = 0;
 	const closeActive = () => {
@@ -329,6 +331,8 @@ export default function memory(pi: ExtensionAPI) {
 			}
 		},
 	});
+
+	offerSettings(pi, { id: "memory", category: "context", items: () => [proposalAccess()] });
 
 	pi.registerTool<typeof proposeParameters>({
 		name: "memory_propose",

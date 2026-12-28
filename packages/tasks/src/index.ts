@@ -1,5 +1,5 @@
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { plainLine } from "@nothankyouzzz/pi-kit/extension";
+import { choices, offerSettings, onOff, plainLine } from "@nothankyouzzz/pi-kit/extension";
 import { isWorker } from "@nothankyouzzz/pi-contracts";
 import { offerActivityPanel, publishActivity, type Activity } from "@nothankyouzzz/pi-contracts/activity";
 import { statusline } from "@nothankyouzzz/pi-contracts/statusline";
@@ -7,8 +7,8 @@ import { offerTasks } from "@nothankyouzzz/pi-contracts/tasks";
 import { Type } from "typebox";
 import { taskGetText, taskListText, taskPageText } from "./format.ts";
 import {
-	ENTRY_TYPE, FILTERS, createTask, emptyState, errorMessage, getTask, isBlocked, isStatus, parseFilter,
-	progress, restoreState, taskDetails, taskMap, updateTask,
+	ENTRY_TYPE, FILTERS, createTask, emptyState, errorMessage, fold, getTask, isBlocked, isStatus, parseFilter,
+	progress, restoreState, taskDetails, taskMap, taskView, updateTask,
 	type Mutation, type Task, type TaskFilter, type TaskPatch, type TaskStatus,
 } from "./model.ts";
 import { createTasksPanel, type TasksPanelControls } from "./panel.ts";
@@ -41,6 +41,7 @@ const listParameters = Type.Object({
 	blocked: Type.Optional(Type.Boolean({ description: "true only blocked incomplete tasks; false non-blocked tasks." })),
 	limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50, description: "Maximum matching tasks to return (default 20, max 50)." })),
 	offset: Type.Optional(Type.Integer({ minimum: 0, description: "Number of matching tasks to skip (default 0)." })),
+	archived: Type.Optional(Type.Boolean({ description: "True: archive. False: current. If omitted, status=completed also searches previous batches." })),
 }, { additionalProperties: false });
 
 const getParameters = Type.Object({
@@ -56,8 +57,8 @@ const updateParameters = Type.Object({
 	dependencies: Type.Optional(dependenciesSchema),
 }, { additionalProperties: false });
 
-function statusText(tasks: readonly Task[]): string | undefined {
-	const p = progress(tasks);
+function statusText(tasks: readonly Task[], graph: readonly Task[]): string | undefined {
+	const p = progress(tasks, graph);
 	if (!p.total) return undefined;
 	const parts = [`${p.completed}/${p.total} done`];
 	if (p.inProgress) parts.push(`${p.inProgress} active`);
@@ -80,6 +81,12 @@ export default function tasks(pi: ExtensionAPI) {
 	if (isWorker()) return;
 
 	let state = emptyState();
+	const prefs = choices("tasks", { archive: onOff, view: ["all", "pending", "in_progress", "completed", "blocked", "archived"] });
+	offerSettings(pi, { id: "tasks", category: "workers", items: () => [
+		prefs.item("archive", "Auto-archive tasks", "Fold future fully completed batches. Existing archive boundaries are preserved.",
+			undefined, value => { state.autoArchive = value === "On"; }),
+		prefs.item("view", "Task panel opens to", "Default /tasks view. Explicit filters and task_list still take precedence."),
+	] });
 	let loaded = false;
 	let stopped = false;
 	let currentCtx: ExtensionContext | undefined;
@@ -117,6 +124,7 @@ export default function tasks(pi: ExtensionAPI) {
 
 	function load(ctx: ExtensionContext) {
 		state = restoreState(ctx.sessionManager.getBranch());
+		state.autoArchive = prefs.get("archive") === "On";
 		loaded = true;
 		currentCtx = ctx;
 		offerAccess();
@@ -130,7 +138,7 @@ export default function tasks(pi: ExtensionAPI) {
 
 	function syncActivity(ctx: ExtensionContext, current: readonly Task[]) {
 		if (!interactive(ctx)) return;
-		const byId = taskMap(current);
+		const byId = taskMap(state.tasks);
 		const desired = new Map(current.map(task => [task.id, activityFor(task, byId)]));
 		for (const [id, previous] of [...lastActivity]) {
 			if (desired.has(id)) continue;
@@ -145,17 +153,18 @@ export default function tasks(pi: ExtensionAPI) {
 		}
 	}
 
-	function publishStatus(ctx: ExtensionContext) {
+	function publishStatus(ctx: ExtensionContext, current: Task[]) {
 		if (!interactive(ctx)) return;
-		const text = statusText(state.tasks);
+		const text = statusText(current, state.tasks);
 		if (text === lastSlot) return;
 		statusline.publish(ctx, "tasks", text);
 		lastSlot = text;
 	}
 
 	function refreshDisplay(ctx: ExtensionContext) {
-		publishStatus(ctx);
-		syncActivity(ctx, state.tasks);
+		const current = taskView(state);
+		publishStatus(ctx, current);
+		syncActivity(ctx, current);
 	}
 
 	function commit(ctx: ExtensionContext, mutation: Mutation) {
@@ -163,6 +172,23 @@ export default function tasks(pi: ExtensionAPI) {
 		pi.appendEntry(ENTRY_TYPE, mutation.entry);
 		state = mutation.state;
 		refreshDisplay(ctx);
+	}
+
+	function archive(ctx: ExtensionContext) {
+		ensureActive(ctx);
+		const next = fold(state, true);
+		if (next === state) return "No completed tasks left in the current batch.";
+		const count = next.archived.size - state.archived.size;
+		pi.appendEntry(ENTRY_TYPE, { version: 1, action: "archive" });
+		state = next;
+		refreshDisplay(ctx);
+		return `Archived ${count}. Unfinished tasks stay visible.`;
+	}
+
+	function listText(archived: boolean, visible: Task[], render: () => string) {
+		if (archived) return visible.length ? "Archived · " + render() : "No archived tasks.";
+		const hint = state.archived.size ? `${state.archived.size} archived · task_list archived=true or /tasks archived\n` : "";
+		return hint + (!visible.length && hint ? "No current tasks." : render());
 	}
 
 	pi.on("session_start", (_event, ctx) => {
@@ -226,7 +252,7 @@ export default function tasks(pi: ExtensionAPI) {
 			commit(ctx, mutation);
 			return {
 				content: [{ type: "text", text: `Created ${mutation.task.id}.\n${taskGetText(mutation.task, state.tasks)}` }],
-				details: { task: taskDetails(mutation.task, state.tasks), progress: progress(state.tasks) },
+				details: { task: taskDetails(mutation.task, state.tasks), progress: progress(taskView(state), state.tasks) },
 			};
 		},
 	});
@@ -234,7 +260,7 @@ export default function tasks(pi: ExtensionAPI) {
 	pi.registerTool({
 		name: "task_list",
 		label: "List tasks",
-		description: "List tasks on the active session branch. Optionally filter by status, owner or blocked state. Returns up to `limit` tasks (default 20, max 50) from `offset`; pagination details and a next offset are included when more match. Use task_get for one task's full details.",
+		description: "List current tasks; auto-archived batches appear with archived=true. Optionally filter by status, owner or blocked state. Returns up to `limit` tasks (default 20, max 50) from `offset`; pagination details and a next offset are included when more match. Use task_get for one task's full details.",
 		promptSnippet: "List tasks with optional filters",
 		promptGuidelines: [
 			"Use task_list or task_get to inspect the current task checklist before changing it.",
@@ -244,7 +270,12 @@ export default function tasks(pi: ExtensionAPI) {
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 			ensureActive(ctx);
 			const input = ((params ?? {}) as unknown as Record<string, unknown>);
-			let filtered: Task[] = state.tasks;
+			if (input.archived !== undefined && typeof input.archived !== "boolean") throw new Error("archived must be a boolean.");
+			const archived = input.archived === true;
+			// Keep explicit completed searches compatible with pre-archive clients.
+			const acrossBatches = input.archived === undefined && input.status === "completed";
+			const visible = acrossBatches ? state.tasks : taskView(state, archived);
+			let filtered = visible;
 			const scope: string[] = [];
 			if (input.status !== undefined) {
 				if (!isStatus(input.status)) {
@@ -281,6 +312,7 @@ export default function tasks(pi: ExtensionAPI) {
 			const byId = taskMap(state.tasks);
 			const summaries = page.map(task => ({
 				id: task.id,
+				...(state.archived.has(task.id) ? { batch: state.archived.get(task.id) } : {}),
 				title: task.title,
 				status: task.status,
 				...(task.owner ? { owner: task.owner } : {}),
@@ -288,19 +320,21 @@ export default function tasks(pi: ExtensionAPI) {
 				blockedBy: task.dependencies.filter(id => byId.get(id)?.status !== "completed"),
 			}));
 			const nextOffset = offset + page.length < filtered.length ? offset + page.length : undefined;
-			const text = taskPageText(state.tasks, filtered, scope.join(" · "), offset, limit);
+			const render = () => taskPageText(visible, filtered, scope.join(" · "), offset, limit, state.tasks);
+			const text = acrossBatches ? render() : listText(archived, visible, render);
 			return {
 				content: [{ type: "text", text }],
 				details: {
 					tasks: summaries,
-					progress: progress(state.tasks),
+					progress: progress(visible, state.tasks),
 					filters: {
+						...(input.archived !== undefined ? { archived } : {}),
 						...(input.status !== undefined ? { status: input.status } : {}),
 						...(input.owner !== undefined ? { owner: input.owner } : {}),
 						...(input.blocked !== undefined ? { blocked: input.blocked } : {}),
 					},
 					pagination: {
-						total: state.tasks.length,
+						total: visible.length,
 						matched: filtered.length,
 						offset,
 						limit,
@@ -324,9 +358,10 @@ export default function tasks(pi: ExtensionAPI) {
 			ensureActive(ctx);
 			const input = (params ?? undefined) as unknown as { id?: unknown } | undefined;
 			const task = getTask(state, input?.id);
+			const batch = state.archived.get(task.id);
 			return {
-				content: [{ type: "text", text: taskGetText(task, state.tasks) }],
-				details: { task: taskDetails(task, state.tasks), progress: progress(state.tasks) },
+				content: [{ type: "text", text: (batch ? `Archived batch ${batch}\n` : "") + taskGetText(task, state.tasks) }],
+				details: { task: taskDetails(task, state.tasks), batch, progress: progress(taskView(state), state.tasks) },
 			};
 		},
 	});
@@ -349,11 +384,24 @@ export default function tasks(pi: ExtensionAPI) {
 			if (!input || typeof input !== "object") throw new Error("Task update is required.");
 			const mutation = updateTask(state, input.id, input as TaskPatch);
 			commit(ctx, mutation);
-			const prefix = mutation.changed ? `Updated ${mutation.task.id}.` : `${mutation.task.id} unchanged.`;
+			const prefix = mutation.changed ? `Updated ${mutation.task.id}.${state.archived.has(mutation.task.id) ? " Archived." : ""}` : `${mutation.task.id} unchanged.`;
 			return {
 				content: [{ type: "text", text: `${prefix}\n${taskGetText(mutation.task, state.tasks)}` }],
-				details: { task: taskDetails(mutation.task, state.tasks), progress: progress(state.tasks), changed: mutation.changed },
+				details: { task: taskDetails(mutation.task, state.tasks), progress: progress(taskView(state), state.tasks), changed: mutation.changed },
 			};
+		},
+	});
+
+	pi.registerTool({
+		name: "task_archive",
+		label: "Archive completed tasks",
+		description: "Move completed tasks out of a mixed checklist early. Never deletes tasks. By default completed batches archive automatically; reopen via task_update status=pending.",
+		promptSnippet: "Archive completed tasks early without deleting history",
+		parameters: Type.Object({}, { additionalProperties: false }),
+		executionMode: "sequential",
+		async execute(_id, _input, signal, _update, ctx) {
+			if (signal?.aborted || isWorker()) throw new Error("Cannot archive here.");
+			return { content: [{ type: "text", text: archive(ctx) }], details: { archived: state.archived.size } };
 		},
 	});
 
@@ -363,7 +411,8 @@ export default function tasks(pi: ExtensionAPI) {
 		else process.stderr.write(text + "\n");
 	}
 
-	async function openPanel(ctx: ExtensionCommandContext, filter: TaskFilter, id?: string) {
+	async function openPanel(ctx: ExtensionCommandContext, filter: TaskFilter, id?: string, archived = false) {
+		const epoch = accessEpoch;
 		await ctx.ui.custom<void>((tui, theme, keys, done) => {
 			const controls: TasksPanelControls = {
 				theme,
@@ -371,9 +420,11 @@ export default function tasks(pi: ExtensionAPI) {
 				height: () => Math.max(1, Math.min(24, tui.terminal.rows - 2)),
 				redraw: () => tui.requestRender(),
 				close: done,
-				tasks: () => state.tasks,
+				tasks: () => epoch === accessEpoch ? state.tasks : [],
+				archives: () => epoch === accessEpoch ? state.archived : new Map(),
 				updateStatus(id: string, status: TaskStatus) {
 					try {
+						if (epoch !== accessEpoch) return { ok: false, message: "Branch changed. Reopen /tasks." };
 						const mutation = updateTask(state, id, { status });
 						commit(ctx, mutation);
 						return { ok: true };
@@ -382,17 +433,18 @@ export default function tasks(pi: ExtensionAPI) {
 					}
 				},
 			};
-			return createTasksPanel(controls, filter, id);
+			return createTasksPanel(controls, filter, id, archived);
 		}, { overlay: true, overlayOptions: { anchor: "center", width: 96, margin: 1 } });
 	}
 
 	offerActivityPanel(pi, "tasks", (ctx, id) => openPanel(ctx, "all", id));
 	pi.registerCommand("tasks", {
-		description: "Show the task checklist or add an item (/tasks [filter] · /tasks add <title>)",
+		description: "Current tasks · /tasks archived · /tasks archive · /tasks restore <id> · /tasks add <title>",
 		getArgumentCompletions(prefix) {
 			const value = prefix.trim().toLowerCase();
-			if ((FILTERS as readonly string[]).includes(value)) return null;
-			const matches = FILTERS.filter(filter => filter.startsWith(value));
+			const commands = [...FILTERS, "archived", "archive", "restore ", "add "];
+			if (commands.includes(value)) return null;
+			const matches = commands.filter(filter => filter.startsWith(value));
 			return matches.length ? matches.map(filter => ({ value: filter, label: filter })) : null;
 		},
 		async handler(args, ctx) {
@@ -405,9 +457,22 @@ export default function tasks(pi: ExtensionAPI) {
 				} catch (error) { output(ctx, plainLine(errorMessage(error)), "warning"); }
 				return;
 			}
-			const filter = parseFilter(args);
+			const view = args.trim() || prefs.get("view");
+			const archived = view === "archived";
+			if (args.trim() === "archive" || /^restore(?:\s|$)/.test(args.trim())) {
+				try {
+					ensureActive(ctx);
+					if (args.trim() === "archive") return output(ctx, archive(ctx), "info");
+					const id = args.trim().slice(7).trim();
+					if (!state.archived.has(id)) throw new Error("Use /tasks restore <archived task ID>.");
+					commit(ctx, updateTask(state, id, { status: "pending" }));
+					output(ctx, `Reopened ${id}.`, "info");
+				} catch (error) { output(ctx, plainLine(errorMessage(error)), "warning"); }
+				return;
+			}
+			const filter = archived ? "all" : parseFilter(view);
 			if (!filter) {
-				output(ctx, "Usage: /tasks [all|pending|in_progress|completed|blocked]", "warning");
+				output(ctx, "Usage: /tasks [all|pending|in_progress|completed|blocked|archived|archive|restore <id>|add <title>]", "warning");
 				return;
 			}
 			try {
@@ -417,10 +482,11 @@ export default function tasks(pi: ExtensionAPI) {
 				return;
 			}
 			if (interactive(ctx) && ctx.hasUI) {
-				await openPanel(ctx, filter);
+				await openPanel(ctx, filter, undefined, archived);
 				return;
 			}
-			output(ctx, taskListText(state.tasks, filter), "info");
+			const visible = taskView(state, archived);
+			output(ctx, listText(archived, visible, () => taskListText(visible, filter, state.tasks)), "info");
 		},
 	});
 }

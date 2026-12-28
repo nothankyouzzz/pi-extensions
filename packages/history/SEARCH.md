@@ -15,7 +15,7 @@ In the TUI, results open in an overlay. Up/Down moves between results; **Enter**
 
 ## Agent access (opt-in, default off)
 
-No model tool is registered by default. Start Pi with:
+No model tool is registered by default. Confirm temporary access in `/prefs history` (revoked on branch change, reload or resume; an inactive registration may remain), or start Pi with:
 
 ```bash
 pi --history-search-agent

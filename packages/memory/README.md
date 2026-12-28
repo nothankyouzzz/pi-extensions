@@ -48,7 +48,7 @@ Reuse only appends to the existing draft. It never replaces the draft, sends it 
 
 ## Agent proposals
 
-The tool `memory_propose` is **off by default**. Enable it explicitly with `pi --tools +memory_propose` to let the agent store an **untrusted proposal** in the local review queue for the current project. It never saves a note, reads or returns existing notes, returns file paths, or starts a conversation turn. Proposals remain pending in `/memory` until you approve, correct, change scope or decline them. Approval creates the note with the proposal's original session and entry ids.
+The tool `memory_propose` is **off by default**. Enable it temporarily with `/prefs memory` (revoked on branch change, reload or resume) or explicitly with `pi --tools +memory_propose` to let the agent store an **untrusted proposal** in the local review queue for the current project. It never saves a note, reads or returns existing notes, returns file paths, or starts a conversation turn. Proposals remain pending in `/memory` until you approve, correct, change scope or decline them. Approval creates the note with the proposal's original session and entry ids.
 
 The tool asks the agent not to include secrets, credentials or paths. You still review the proposed text before approving it. This package does not scan or redact note contents.
 

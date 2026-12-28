@@ -56,12 +56,15 @@ function bookmarkRecord(entry: SessionEntry): BookmarkRecord | undefined {
 
 /** Build one branch-local snapshot. getBranch() already includes original
  * pre-compaction messages; summaries and non-message entries are skipped. */
-export function indexBranch(branch: readonly SessionEntry[]): HistoryIndex {
+export function indexBranch(branch: readonly SessionEntry[], onlyId?: string): HistoryIndex {
 	const entries: HistoryEntry[] = [];
 	const byId = new Map<string, HistoryEntry>();
 	const saved = new Set<string>();
 	for (const entry of branch) {
 		if (entry.type === "message") {
+			// A point read still validates active-branch membership and bookmarks,
+			// but need not sanitize or copy any other message.
+			if (onlyId !== undefined && entry.id !== onlyId) continue;
 			const visible = visibleMessage(entry.message);
 			if (!visible) continue;
 			const { text, truncated } = clipText(visible.text, MAX_ENTRY_CHARS);
@@ -122,6 +125,22 @@ export function filterHistory(
 export interface SearchOptions extends QueryOptions {
 	offset?: number;
 	limit?: number;
+}
+
+/** Start a small context_read near this hit rather than paging from zero.
+ * Lowercasing may expand Unicode (e.g. İ), so translate back to source offsets. */
+export function readOffset(entry: HistoryEntry, query: string): number {
+	const haystack = searchableText(entry);
+	const target = haystack.indexOf(normalizeQuery(query));
+	if (target <= 120) return 0;
+	if (haystack.length === entry.text.length) return target - 120;
+	let original = 0, folded = 0;
+	for (const point of entry.text) {
+		if (folded >= target) break;
+		original += point.length;
+		folded += point.toLowerCase().length;
+	}
+	return Math.max(0, original - 120);
 }
 
 export function searchHistory(index: HistoryIndex, options: SearchOptions = {}): { total: number; entries: HistoryEntry[] } {

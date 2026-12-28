@@ -4,8 +4,8 @@ import {
 	type Task, type TaskFilter,
 } from "./model.ts";
 
-export function progressSummary(tasks: readonly Task[]) {
-	const p = progress(tasks);
+export function progressSummary(tasks: readonly Task[], graph = tasks) {
+	const p = progress(tasks, graph);
 	return `${p.total} task${p.total === 1 ? "" : "s"} · ${p.completed}/${p.total} completed`
 		+ (p.inProgress ? ` · ${p.inProgress} in progress` : "")
 		+ (p.blocked ? ` · ${p.blocked} blocked` : "");
@@ -33,15 +33,15 @@ function progressCounts(p: ReturnType<typeof progress>): string {
 
 /** One bounded page of matching tasks, with a clear range and next offset. */
 export function taskPageText(
-	tasks: readonly Task[], matched: readonly Task[], scope: string, offset = 0, limit = matched.length,
+	tasks: readonly Task[], matched: readonly Task[], scope: string, offset = 0, limit = matched.length, graph = tasks,
 ): string {
-	const p = progress(tasks);
+	const p = progress(tasks, graph);
 	if (!p.total) return "No tasks yet. Use task_create to add one.";
 	if (!matched.length) {
-		return `${progressSummary(tasks)}\nNo tasks match ${scope || "the filters"}. Use task_list without filters to see all tasks.`;
+		return `${progressSummary(tasks, graph)}\nNo tasks match ${scope || "the filters"}. Use task_list without filters to see all tasks.`;
 	}
 	if (offset >= matched.length) {
-		return `${progressSummary(tasks)}\nNo tasks at offset ${offset}: ${matched.length} matching task${matched.length === 1 ? "" : "s"}${scope ? ` (${scope})` : ""}. Use offset=0 for the first page; task_get <id> still reads any task.`;
+		return `${progressSummary(tasks, graph)}\nNo tasks at offset ${offset}: ${matched.length} matching task${matched.length === 1 ? "" : "s"}${scope ? ` (${scope})` : ""}. Use offset=0 for the first page; task_get <id> still reads any task.`;
 	}
 	const page = matched.slice(offset, offset + Math.max(0, limit));
 	const start = offset + 1;
@@ -50,11 +50,11 @@ export function taskPageText(
 	const truncated = offset > 0 || hasMore;
 	const allShown = offset === 0 && end === matched.length;
 	const header = !scope && allShown
-		? progressSummary(tasks)
+		? progressSummary(tasks, graph)
 		: allShown
 			? `Showing ${matched.length} of ${p.total} tasks (${scope}) · ${progressCounts(p)}`
 			: `Showing ${start}–${end} of ${matched.length} matching task${matched.length === 1 ? "" : "s"}${scope ? ` (${scope})` : ""} · ${progressCounts(p)}`;
-	const lines = [header, ...taskLines(tasks, page)];
+	const lines = [header, ...taskLines(graph, page)];
 	if (truncated) {
 		const hints: string[] = [];
 		if (hasMore) hints.push(`More tasks available: call task_list with offset=${end}${scope ? " and the same filters" : ""}.`);
@@ -69,10 +69,9 @@ export function taskSubsetText(tasks: readonly Task[], filtered: readonly Task[]
 	return taskPageText(tasks, filtered, scope, 0, filtered.length);
 }
 
-export function taskListText(tasks: readonly Task[], filter: TaskFilter = "all"): string {
-	const filtered = filterTasks(tasks, filter);
-	if (filter === "all") return taskPageText(tasks, filtered, "", 0, filtered.length);
-	return taskSubsetText(tasks, filtered, FILTER_LABELS[filter] + " filter");
+export function taskListText(tasks: readonly Task[], filter: TaskFilter = "all", graph = tasks): string {
+	const filtered = filterTasks(tasks, filter, graph);
+	return taskPageText(tasks, filtered, filter === "all" ? "" : FILTER_LABELS[filter] + " filter", 0, filtered.length, graph);
 }
 
 export function taskGetText(task: Task, tasks: readonly Task[]): string {

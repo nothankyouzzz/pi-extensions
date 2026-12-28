@@ -141,13 +141,15 @@ const UP = "\x1b[A";
 const ENTER = "\r";
 const ESC = "\x1b";
 
-test("registers the four named tools and /tasks only for coordinators, with strict schemas", t => {
+test("registers the checklist tools and /tasks only for coordinators, with strict schemas", t => {
 	const h = harness(t);
-	assert.deepEqual([...h.tools.keys()], ["task_create", "task_list", "task_get", "task_update"]);
+	assert.deepEqual([...h.tools.keys()], ["task_create", "task_list", "task_get", "task_update", "task_archive"]);
 	assert.deepEqual([...h.commands.keys()], ["tasks"]);
+	for (const exact of ["archive", "archived"]) assert.equal(h.commands.get("tasks")!.getArgumentCompletions?.(exact), null);
 	const fields: Record<string, string[]> = {
 		task_create: ["title", "status", "owner", "notes", "dependencies"],
-		task_list: ["status", "owner", "blocked", "limit", "offset"],
+		task_list: ["status", "owner", "blocked", "limit", "offset", "archived"],
+		task_archive: [],
 		task_get: ["id"],
 		task_update: ["id", "title", "status", "owner", "notes", "dependencies"],
 	};
@@ -276,8 +278,10 @@ test("create, update, get and list persist entries, show progress and emit safe 
 	await h.call("task_update", { id: "t2", status: "in_progress" });
 	assert.equal(h.statuses.get("statusline:tasks"), "1/2 done · 1 active");
 	await h.call("task_update", { id: "t2", status: "completed" });
-	assert.equal(h.statuses.get("statusline:tasks"), "2/2 done");
+	assert.equal(h.statuses.get("statusline:tasks"), undefined);
+	assert.match((await h.call("task_list")).text, /2 archived/);
 	const complete = await h.call("task_list", { status: "completed" });
+	assert.doesNotMatch((await h.call("task_list", { archived: false, status: "completed" })).text, /Draft spec/);
 	assert.match(complete.text, /Showing 2 of 2 tasks \(status completed\)/);
 
 	const entries = h.sm.getEntries().length;
@@ -285,7 +289,66 @@ test("create, update, get and list persist entries, show progress and emit safe 
 	assert.match(noop.text, /^t2 unchanged\./);
 	assert.equal(noop.details.changed, false);
 	assert.equal(h.sm.getEntries().length, entries);
-	assert.equal(h.activities.at(-1)?.state, "done");
+	assert.deepEqual(h.activities.slice(-2).map(a => a.state), ["removed", "removed"]);
+});
+
+test("old full batches fold without writes; reopening and cross-batch dependencies use the real graph", async t => {
+	const sm = SessionManager.inMemory();
+	for (let n = 1; n <= 41; n++) sm.appendCustomEntry(ENTRY_TYPE, {
+		version: 1, action: "create", task: { id: "t" + n, title: "Old " + n, status: "completed", dependencies: [] },
+	});
+	const h = harness(t, { session: sm });
+	await h.emit("session_start", { reason: "reload" });
+	assert.match((await h.call("task_list")).text, /41 archived/);
+	assert.equal(h.activities.length, 0);
+	assert.equal(sm.getEntries().length, 41);
+	const opened = h.run("");
+	await Promise.resolve();
+	assert.match(h.render(), /41 archived/);
+	assert.doesNotMatch(h.render(), /Old 1/);
+	h.key("a");
+	assert.match(h.render(), /Archived/);
+	assert.match(h.render(), /t41 Old 41/);
+	h.key("s");
+	assert.match((await h.call("task_list")).text, /pending/);
+	h.key(ESC);
+	await opened;
+	await h.run("restore t2");
+	assert.match((await h.call("task_get", { id: "t2" })).text, /pending/);
+	await h.call("task_create", { title: "New", dependencies: ["t3"] });
+	assert.match((await h.call("task_list")).text, /t42 \[pending\] New(?!.*blocked)/);
+	assert.equal(h.statuses.get("statusline:tasks"), "0/3 done");
+	await h.call("task_update", { id: "t42", status: "in_progress" });
+	await assert.rejects(h.call("task_update", { id: "t3", status: "pending" }), /depends on it/);
+	await h.emit("session_compact");
+	assert.equal(h.statuses.get("statusline:tasks"), "0/3 done · 1 active");
+});
+
+test("early archive never hides unfinished work and is atomic across branch replay", async t => {
+	const h = harness(t);
+	await h.emit("session_start");
+	await h.call("task_create", { title: "One" });
+	await h.call("task_create", { title: "Two", dependencies: ["t1"] });
+	await h.call("task_update", { id: "t1", status: "completed" });
+	const before = h.sm.getLeafId()!;
+	h.failAppend("disk full");
+	await assert.rejects(h.call("task_archive"), /disk full/);
+	assert.equal(h.statuses.get("statusline:tasks"), "1/2 done");
+	h.failAppend(undefined);
+	await h.call("task_archive");
+	const after = h.sm.getLeafId()!;
+	await h.call("task_archive");
+	assert.equal(h.sm.getLeafId(), after);
+	assert.equal(h.statuses.get("statusline:tasks"), "0/1 done");
+	assert.doesNotMatch((await h.call("task_list")).text, /One|blocked/);
+	await h.emit("session_compact");
+	assert.match((await h.call("task_list", { archived: true })).text, /One/);
+	h.sm.branch(before);
+	await h.emit("session_tree");
+	assert.equal(h.statuses.get("statusline:tasks"), "1/2 done");
+	h.sm.branch(after);
+	await h.emit("session_tree");
+	assert.equal(h.statuses.get("statusline:tasks"), "0/1 done");
 });
 
 test("reopening a blocker or clearing required fields is rejected without losing state", async t => {

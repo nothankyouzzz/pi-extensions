@@ -6,7 +6,7 @@ import { selectionPicker } from "@nothankyouzzz/pi-contracts/selection";
 import { offerHistory } from "@nothankyouzzz/pi-contracts/history";
 import { askSideQuestion } from "@nothankyouzzz/pi-contracts/side";
 import { isWorker } from "@nothankyouzzz/pi-contracts";
-import { createBrowser, type BrowserComponent, type BrowserResult } from "./browser.ts";
+import { createBrowser, historyKeys, type BrowserComponent, type BrowserResult } from "./browser.ts";
 import { BOOKMARK_ENTRY, appendQuote, indexBranch, quoteEntry } from "./history.ts";
 import { clipText, sanitizeLine } from "./text.ts";
 import { registerContextTools, textReport } from "./tools.ts";
@@ -21,6 +21,7 @@ export default function history(pi: ExtensionAPI) {
 	// Workers never receive interactive commands or tools from this package.
 	if (isWorker()) return;
 
+	const bindings = historyKeys.register(pi);
 	let active: BrowserComponent | undefined;
 	const closeActive = () => {
 		const current = active;
@@ -47,6 +48,7 @@ export default function history(pi: ExtensionAPI) {
 		try {
 			const result = await ctx.ui.custom<BrowserResult | undefined>((tui, theme, keys, done) => {
 				const component = createBrowser(index, {
+					bindings: bindings(),
 					theme, keys,
 					initialQuery: query, initialId: entryId, canSelect: !!picker,
 					height: () => Math.max(1, tui.terminal.rows - 2),

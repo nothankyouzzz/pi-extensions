@@ -135,7 +135,7 @@ test("project scope is the default, global requires deliberate selection, and so
 	const agent = setupAgent(t);
 	const host = createHost(t, agent);
 	const projectA = host.cwd;
-	assert.deepEqual([...host.handlers.keys()].sort(), ["session_shutdown", "session_tree"]);
+	assert.deepEqual([...host.handlers.keys()].sort(), ["session_shutdown", "session_start", "session_tree"]);
 	assert.deepEqual([...host.tools.keys()], ["memory_propose"]);
 	assert.equal(host.commands.has("memory"), true);
 
