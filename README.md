@@ -1,6 +1,6 @@
 # pi-extensions
 
-Nine independently installable [Pi](https://pi.dev) extensions. Use the ones you need; none requires a second extension to start.
+Ten independently installable [Pi](https://pi.dev) extensions. Use the ones you need; none requires a second extension to start.
 
 | Package | What you get |
 | --- | --- |
@@ -10,6 +10,7 @@ Nine independently installable [Pi](https://pi.dev) extensions. Use the ones you
 | [pi-statusline](packages/statusline) | Preview a one- or two-line footer, arrange components and save the layout from `/statusline`. |
 | [pi-metrics](packages/metrics) | Measure latency and throughput locally. Compare providers with `/metrics` or `/perf`. |
 | [pi-ask-question](packages/ask-question) | Let the model collect single, multiple and free-text answers with `ask_question`. |
+| [pi-btw](packages/btw) | Open a temporary side chat with `/btw`. Ask follow-ups and optionally bring a reply back to your draft. |
 | [pi-context](packages/context) | Inspect remaining context, estimated category sizes, tool definitions and large inputs with `/context`. |
 | [pi-subagent](packages/subagent) | Delegate to warm conversations, send follow-ups and inspect the tree with `/subagents`. |
 | [pi-swarm](packages/swarm) | Run named workers on a shared board with channels, mentions and a live `/swarm` view. |
@@ -37,6 +38,7 @@ pi -e ./packages/openai
 pi -e ./packages/statusline
 pi -e ./packages/metrics
 pi -e ./packages/ask-question
+pi -e ./packages/btw
 pi -e ./packages/context
 pi -e ./packages/subagent
 pi -e ./packages/swarm
@@ -56,6 +58,7 @@ For persistent installation, use `pi install ./packages/<directory>` (for exampl
 - A pasted image is attached when you send the message. Its contents go to the model provider you have selected. Merely typing a path does not attach a file.
 - `/cd` transfers the full session tree locally. Only switch to a project whose extensions you trust with this history.
 - The statusline reads Pi's session usage and UI statuses. It does not collect timing data. Metrics calculates timing locally. New measurements stay in memory unless you opt in to session recording with `/metrics persist on`.
+- `/btw` sends the question, a snapshot of the active conversation and side follow-ups to the selected model. Use `/btw --fresh` to omit the parent conversation. Replies stay out of the parent history unless you insert and submit them yourself.
 - Context inspection runs locally. Submitted questionnaire answers become tool results in the conversation, so don't include secrets.
 - Delegation starts local Pi processes. Their prompts, selected history when forking, messages, tools and replies can go to the selected providers. A swarm board is public to its participants, **not** a private message service. Worker sessions can remain on disk. Check any retained worktree before deleting it.
 - Shared libraries do not start services or register tools when imported.

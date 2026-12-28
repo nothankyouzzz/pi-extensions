@@ -15,7 +15,7 @@ const log = join(dir, "events.jsonl");
 const cli = fileURLToPath(new URL("./bundle/cli.js", import.meta.resolve("@earendil-works/pi-coding-agent")));
 const packed = process.argv[2];
 const plugins = ["openai", "metrics", "statusline", "clipboard-images", "session-cwd",
-	"ask-question", "context", "subagent", "swarm"];
+	"ask-question", "btw", "context", "subagent", "swarm"];
 const env = {
 	HOME: dir, PI_CODING_AGENT_DIR: agent, PI_TEST_LOG: log, PI_OFFLINE: "1",
 	PI_SKIP_VERSION_CHECK: "1", PI_WORKTREE_ROOT: join(dir, "worktrees"),
@@ -58,13 +58,18 @@ async function until(find, what) {
 }
 
 let next = 0;
+async function rpc(command) {
+	const id = String(++next);
+	host.stdin.write(JSON.stringify({ ...command, id }) + "\n");
+	const res = await until(() => events.find(e => e.id === id && e.type === "response"), command.type);
+	assert.ok(res.success, res.error);
+	return res.data;
+}
+
 async function tool(name, args) {
 	const cursor = events.length;
-	const id = String(++next);
 	const message = "test:" + JSON.stringify({ name, args });
-	host.stdin.write(JSON.stringify({ type: "prompt", id, message, streamingBehavior: "followUp" }) + "\n");
-	const res = await until(() => events.find(e => e.id === id && e.type === "response"), name + " acceptance");
-	assert.ok(res.success, res.error);
+	await rpc({ type: "prompt", message, streamingBehavior: "followUp" });
 	const answer = await until(() => events.slice(cursor).find(e => e.type === "tool_execution_end" && e.toolName === name), name);
 	const text = answer.result.content.map(c => c.text).join(" ");
 	assert.equal(answer.isError, false, name + ": " + text);
@@ -81,6 +86,14 @@ try {
 	const started = await until(() => trace().find(t => t.event === "start" && t.kind === "host"), "host startup");
 	for (const tool of ["ask_question", "invoke_subagent", "swarm"]) assert.ok(started.tools.includes(tool), tool);
 	await tool("ask_question", { questions: [{ question: "Offline?", options: [{ label: "Yes" }, { label: "No" }] }] });
+	const beforeSide = await rpc({ type: "get_messages" });
+	const cursor = events.length;
+	await rpc({ type: "prompt", message: "/btw What just happened?" });
+	await until(() => events.slice(cursor).some(e => e.type === "extension_ui_request" &&
+		e.method === "notify" && e.message === "Done (host/one)"), "BTW reply");
+	assert.deepEqual(await rpc({ type: "get_messages" }), beforeSide);
+	console.log("Real Pi: BTW returned a side answer without changing the parent messages.");
+
 	await tool("define_subagent", { name: "observer", description: "Read only.", system_prompt: "Observe." });
 	const from = trace().length;
 	await tool("invoke_subagent", { type_name: "observer", role: "Observer", prompt: "check-message" });

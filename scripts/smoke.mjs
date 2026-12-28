@@ -41,7 +41,7 @@ try {
 	const { errors, extensions, runtime } = loader.getExtensions();
 	assert.deepEqual(errors, []);
 	assert.equal(extensions.length, plugins.length);
-	for (const command of ["cd", "usage", "statusline", "metrics", "perf", "context", "subagents", "swarm"]) {
+	for (const command of ["cd", "usage", "statusline", "metrics", "perf", "btw", "context", "subagents", "swarm"]) {
 		assert.equal(extensions.filter(ext => ext.commands.has(command)).length, 1, command);
 	}
 	for (const tool of ["ask_question", "define_subagent", "invoke_subagent", "manage_subagents", "send_message",
