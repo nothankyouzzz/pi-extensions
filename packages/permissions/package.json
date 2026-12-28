@@ -1,0 +1,38 @@
+{
+  "name": "@nothankyouzzz/pi-permissions",
+  "version": "0.1.0",
+  "description": "Apply opt-in scoped approval rules to supported Pi operations",
+  "type": "module",
+  "license": "SEE LICENSE IN LICENSE",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/nothankyouzzz/pi-extensions.git",
+    "directory": "packages/permissions"
+  },
+  "keywords": [
+    "pi-package",
+    "pi-extension"
+  ],
+  "pi": {
+    "extensions": [
+      "./src/index.ts"
+    ]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": [
+    "src"
+  ],
+  "dependencies": {
+    "@nothankyouzzz/pi-contracts": "workspace:^",
+    "@nothankyouzzz/pi-kit": "workspace:^"
+  },
+  "scripts": {
+    "check": "tsc --noEmit",
+    "test": "node --test test/*.test.ts"
+  }
+}

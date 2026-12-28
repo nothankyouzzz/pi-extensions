@@ -200,6 +200,15 @@ importers:
         specifier: workspace:^
         version: link:../kit
 
+  packages/activity:
+    dependencies:
+      '@nothankyouzzz/pi-contracts':
+        specifier: workspace:^
+        version: link:../contracts
+      '@nothankyouzzz/pi-kit':
+        specifier: workspace:^
+        version: link:../kit
+
   packages/ask-question:
     dependencies:
       '@nothankyouzzz/pi-contracts':
@@ -244,7 +253,25 @@ importers:
         specifier: workspace:^
         version: link:../kit
 
+  packages/goal:
+    dependencies:
+      '@nothankyouzzz/pi-contracts':
+        specifier: workspace:^
+        version: link:../contracts
+      '@nothankyouzzz/pi-kit':
+        specifier: workspace:^
+        version: link:../kit
+
   packages/history:
+    dependencies:
+      '@nothankyouzzz/pi-contracts':
+        specifier: workspace:^
+        version: link:../contracts
+      '@nothankyouzzz/pi-kit':
+        specifier: workspace:^
+        version: link:../kit
+
+  packages/jobs:
     dependencies:
       '@nothankyouzzz/pi-contracts':
         specifier: workspace:^
@@ -274,6 +301,24 @@ importers:
         version: link:../kit
 
   packages/openai:
+    dependencies:
+      '@nothankyouzzz/pi-contracts':
+        specifier: workspace:^
+        version: link:../contracts
+      '@nothankyouzzz/pi-kit':
+        specifier: workspace:^
+        version: link:../kit
+
+  packages/permissions:
+    dependencies:
+      '@nothankyouzzz/pi-contracts':
+        specifier: workspace:^
+        version: link:../contracts
+      '@nothankyouzzz/pi-kit':
+        specifier: workspace:^
+        version: link:../kit
+
+  packages/plan:
     dependencies:
       '@nothankyouzzz/pi-contracts':
         specifier: workspace:^
