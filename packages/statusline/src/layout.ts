@@ -14,12 +14,17 @@ export interface Settings extends Layout {
 	enabled: boolean;
 }
 
+// Advertise optional components even when their publisher is absent or idle.
+export const optional = {
+	ttft: "First token", tps: "Tokens/sec", subagents: "Busy subagents", swarm: "Busy swarm workers",
+} as const;
 export const labels = new Map(Object.entries({
 	cwd: "Directory", git: "Git branch", session: "Session name",
 	provider: "Provider", model: "Model", thinking: "Thinking", speed: "Speed tier",
 	context: "Context", cache: "Cache hit", usage: "Quota or cost",
-	ttft: "First token", tps: "Tokens/sec", quota: "Quota", cost: "Cost",
+	quota: "Quota", cost: "Cost",
 	input: "Input tokens", output: "Output tokens",
+	...optional,
 }));
 
 export const presets: Record<string, Line[]> = {

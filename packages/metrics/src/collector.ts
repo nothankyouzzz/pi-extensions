@@ -62,7 +62,8 @@ export class RequestMetrics {
 	private ttftMs?: number;
 	private ttfaMs?: number;
 	private units = 0;
-	private samples: { at: number; units: number }[] = [];
+	private readonly samples: { at: number; total: number }[] = [];
+	private expiredUnits = 0;
 	identity: ModelIdentity;
 
 	constructor(identity: ModelIdentity, effort: string, now = performance.now()) {
@@ -76,6 +77,7 @@ export class RequestMetrics {
 		this.headersMs = now - this.start;
 	}
 
+	/** Record every delta. Only the first token needs an immediate display transition. */
 	update(event: AssistantMessageEvent, now = performance.now()): boolean {
 		const { type } = event;
 		if (type !== "toolcall_start" && type !== "thinking_delta" && type !== "text_delta" && type !== "toolcall_delta") {
@@ -83,7 +85,8 @@ export class RequestMetrics {
 		}
 		if (type !== "toolcall_start" && !event.delta) return false;
 
-		if (this.ttftMs === undefined) {
+		const first = this.ttftMs === undefined;
+		if (first) {
 			this.ttftMs = now - this.start;
 			// A virtual model can route the request to another provider.
 			if (event.partial?.provider && event.partial.model) {
@@ -94,9 +97,9 @@ export class RequestMetrics {
 		if (type !== "toolcall_start") {
 			const units = estimateUnits(event.delta);
 			this.units += units;
-			this.samples.push({ at: now, units });
+			this.samples.push({ at: now, total: this.units });
 		}
-		return true;
+		return first;
 	}
 
 	progress(scale: number, now = performance.now()): Progress {
@@ -104,18 +107,23 @@ export class RequestMetrics {
 		const { ttftMs } = this;
 		if (ttftMs === undefined) return { elapsedMs };
 
-		const tokens = Math.max(1, Math.round(this.units * scale));
+		const estimate = this.units * scale;
 		const decoding = elapsedMs - ttftMs;
-		if (decoding < 150) return { elapsedMs, ttftMs, tokens };
+		if (decoding < 150 || !estimate) return { elapsedMs, ttftMs, tokens: Math.round(estimate) };
 
-		this.samples = this.samples.filter(s => now - s.at <= WINDOW_MS);
-		const average = tokens * 1_000 / decoding;
-		const first = this.samples[0];
-		if (!first || decoding < 800) return { elapsedMs, ttftMs, average };
+		// Keep fractional units until formatting. Prefix totals avoid filtering
+		// and summing the whole two-second sample window on every frame.
+		const average = estimate * 1_000 / decoding;
+		if (decoding < 800) return { elapsedMs, ttftMs, average };
+		let expired = 0;
+		while (expired < this.samples.length && this.samples[expired].at < now - WINDOW_MS) {
+			this.expiredUnits = this.samples[expired++].total;
+		}
+		if (expired) this.samples.splice(0, expired);
+		if (!this.samples.length) return { elapsedMs, ttftMs, average };
 
-		const span = Math.max(250, Math.min(WINDOW_MS, now - first.at + 80));
-		const units = this.samples.reduce((sum, s) => sum + s.units, 0);
-		return { elapsedMs, ttftMs, average, instant: units * scale * 1_000 / span };
+		const recent = (this.units - this.expiredUnits) * scale;
+		return { elapsedMs, ttftMs, average, instant: recent * 1_000 / Math.min(WINDOW_MS, decoding) };
 	}
 
 	finish(message: AssistantMessage, scale: number, now = performance.now()): Turn {

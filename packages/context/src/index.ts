@@ -1,0 +1,34 @@
+import { copyToClipboard, type ExtensionAPI, type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import { inspect } from "./inspect.ts";
+import { createPanel } from "./panel.ts";
+import { pages, textReport } from "./report.ts";
+
+function showText(ctx: ExtensionCommandContext, message: string) {
+	if (ctx.hasUI) ctx.ui.notify(message, "info");
+	else if (ctx.mode === "print") process.stdout.write(`${message}\n`);
+	else process.stderr.write(`${message}\n`); // Leave protocol output alone.
+}
+
+export default function context(pi: ExtensionAPI) {
+	const choices = ["messages", "tools", "heaviest", "text"];
+	pi.registerCommand("context", {
+		description: "Inspect context space and estimated contributions (/context [messages|tools|heaviest|text])",
+		getArgumentCompletions(prefix) {
+			if (choices.includes(prefix)) return null;
+			const matches = choices.filter(value => value.startsWith(prefix)).map(value => ({ value, label: value }));
+			return matches.length ? matches : null;
+		},
+		async handler(args, ctx) {
+			const arg = args.trim().toLowerCase();
+			const page = !arg || arg === "text" ? "Overview" : pages.find(name => name.toLowerCase() === arg);
+			if (!page) return showText(ctx, "Usage: /context [messages|tools|heaviest|text]");
+			const snapshot = inspect(pi, ctx);
+			if (ctx.mode !== "tui" || !ctx.hasUI || arg === "text") return showText(ctx, textReport(snapshot, page));
+			await ctx.ui.custom<void>((tui, theme, keys, done) => createPanel(snapshot, page, {
+				theme, keys, close: done, copy: copyToClipboard,
+				height: () => Math.max(1, tui.terminal.rows - 2),
+				redraw: () => tui.requestRender(),
+			}), { overlay: true, overlayOptions: { width: 90, margin: 1 } });
+		},
+	});
+}

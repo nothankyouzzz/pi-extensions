@@ -30,7 +30,8 @@
     "src"
   ],
   "dependencies": {
-    "@nothankyouzzz/pi-contracts": "workspace:^"
+    "@nothankyouzzz/pi-contracts": "workspace:^",
+    "@nothankyouzzz/pi-kit": "workspace:^"
   },
   "scripts": {
     "check": "tsc --noEmit",

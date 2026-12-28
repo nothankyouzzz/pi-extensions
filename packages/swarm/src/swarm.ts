@@ -1,0 +1,383 @@
+import type { PoolOptions, WorkerInfo, WorkerPool } from "@nothankyouzzz/pi-workers";
+import type { openWorkspace, Workspace } from "@nothankyouzzz/pi-workers/workspace";
+import { Value } from "typebox/value";
+import { Board, clip, coordinator, type Entry, general, key } from "./board.ts";
+import { resolveModelId } from "@nothankyouzzz/pi-workers/models";
+import { assignments, instructions, type Launch } from "./launch.ts";
+import { type Management, type Post, postSchema, readSchema, type Wait, workerSchema } from "./schema.ts";
+
+type Pool = Pick<WorkerPool, "start" | "send" | "setModel" | "kill" | "close" | "get">;
+
+interface Services {
+	pool(options: PoolOptions): Pool;
+	open: typeof openWorkspace;
+	extension: string;
+	notify(entry: Entry): void;
+	warn(text: string): void;
+}
+
+interface Run {
+	notify: boolean;
+	last?: Entry;
+}
+
+interface Member {
+	name: string;
+	brief: string;
+	title?: string;
+	model: string;
+	tools: string[];
+	opening: Promise<Workspace>;
+	workspace?: Workspace;
+	stopping?: Promise<string | undefined>;
+	switching?: boolean;
+	run?: Run;
+	result?: Entry;
+	inbox: Entry[];
+	peerWakes: number;
+	cursor: number;
+}
+
+const describe = (e: unknown) => e instanceof Error ? e.message : String(e);
+const maxMembers = 16;
+const maxPeerWakes = 2;
+
+/** A single active Pi session owns the board, worker identities, and notification budget. */
+export class Swarm {
+	readonly board = new Board();
+	private services: Services;
+	private pool: Pool;
+	private members = new Map<string, Member>();
+	private serial = 0;
+	private observers = new Set<() => void>();
+	private waiters = new Set<(entry?: Entry) => boolean>();
+	private closed = false;
+	private muted = false;
+	private remaining = maxMembers;
+	title = "Swarm";
+
+	constructor(services: Services) {
+		this.services = services;
+		this.pool = services.pool({
+			onRequest: (from, action, payload, signal) => this.workerRequest(from, action, payload, signal),
+			onChange: () => this.render(),
+			onSettled: info => this.settled(info),
+		});
+	}
+
+	observe(listener: () => void) {
+		this.observers.add(listener);
+		return () => this.observers.delete(listener);
+	}
+
+	private render() {
+		for (const listener of this.observers) listener();
+	}
+
+	private publish(entry?: Entry, notify = false) {
+		let consumed = false;
+		for (const waiter of this.waiters) if (waiter(entry)) consumed = true;
+		this.render();
+		if (entry && notify && !consumed && !this.closed && !this.muted && this.remaining > 0) {
+			this.remaining--;
+			this.services.notify(entry);
+		}
+	}
+
+	// Only a real new input replenishes automatic coordinator turns, not a worker follow-up.
+	resume() {
+		this.muted = false;
+		this.remaining = maxMembers;
+	}
+
+	mute() {
+		this.muted = true;
+		for (const m of this.members.values()) {
+			m.inbox = [];
+			if (m.run) m.run.notify = false;
+		}
+	}
+
+	private member(name?: string) {
+		const member = this.members.get(key(name));
+		if (!member || member.stopping) throw new Error(`Unknown worker: ${name}.`);
+		return member;
+	}
+
+	private snapshot(m: Member) {
+		const info = this.pool.get(m.name);
+		const state = m.stopping ? (this.members.get(m.name) === m ? "stopping" : "stopped") :
+			m.switching ? "switching" : m.run ? (info?.state === "working" ? "working" : "starting") :
+			m.result?.kind === "failure" ? "failed" : info?.state ?? "stopped";
+		return {
+			name: m.name, title: m.title, state, model: m.model, cwd: m.workspace?.cwd, branch: m.workspace?.branch,
+			channels: this.board.subscriptions(m.name), pending: m.inbox.length, report: m.result?.id,
+			result: m.result && clip(m.result.message, 700),
+		};
+	}
+
+	status(name?: string) {
+		const members = name === undefined ? [...this.members.values()] : [this.member(name)];
+		return {
+			title: this.title, latest: this.board.latest, workers: members.map(m => this.snapshot(m)),
+			channels: this.board.list().map(c => ({ channel: c.channel, archived: c.archived })),
+		};
+	}
+
+	inspect(name: string) {
+		const member = this.members.get(name);
+		if (!member) return undefined;
+		const info = this.pool.get(name);
+		return { ...this.snapshot(member), brief: member.brief, events: info?.events ?? [], text: info?.error || info?.text };
+	}
+
+	private async workerRequest(from: string, action: string, payload: unknown, signal: AbortSignal) {
+		signal.throwIfAborted();
+		const member = this.members.get(from);
+		if (this.closed || !member?.run || member.stopping) throw new Error("No active worker run.");
+		if (!member.tools.includes(action)) throw new Error("Disabled or coordinator-only request.");
+		if (action === "post_message" && Value.Check(postSchema, payload)) return this.post(from, payload);
+		if (action === "read_board" && Value.Check(readSchema, payload)) return this.board.read(from, payload);
+		if (action === "swarm" && Value.Check(workerSchema, payload)) {
+			if (payload.action === "status") return this.status(payload.name);
+			if (payload.name !== undefined && key(payload.name) !== from) throw new Error("Change only your own subscriptions.");
+			const channels = this.board.manage(from, payload);
+			this.publish();
+			return channels;
+		}
+		throw new Error("Invalid or coordinator-only request.");
+	}
+
+	async manage(input: Management, options: { launch?: Launch; models?: string[]; signal?: AbortSignal } = {}) {
+		const { signal, launch, models = [] } = options;
+		signal?.throwIfAborted();
+		if (this.closed) throw new Error("Session closed.");
+		switch (input.action) {
+			case "add": {
+				if (!launch) throw new Error("Missing worker launch configuration.");
+				return this.add(input, launch, signal);
+			}
+			case "status": return this.status(input.name);
+			case "models": return { models };
+			case "model": {
+				const member = this.member(input.name);
+				if (member.run || member.switching) throw new Error("Wait until the worker is idle.");
+				const model = resolveModelId(models, input.model);
+				member.switching = true;
+				try {
+					await this.pool.setModel(member.name, model);
+					member.model = model;
+				} finally {
+					member.switching = false;
+					await this.dispatch(member);
+					this.publish();
+				}
+				return this.snapshot(member);
+			}
+			case "title": {
+				const title = input.title?.trim();
+				if (!title) throw new Error("Provide a title.");
+				if (input.name !== undefined) this.member(input.name).title = title;
+				else this.title = title;
+				this.publish();
+				return { title };
+			}
+			case "channel": {
+				const name = input.name === undefined ? coordinator : this.member(input.name).name;
+				const channels = this.board.manage(name, input);
+				this.publish();
+				return channels;
+			}
+			case "kill":
+			case "close": {
+				if (input.all && input.name) throw new Error("Specify name or all, not both.");
+				const selected = input.action === "close" || input.all ? [...this.members.values()] : [this.member(input.name)];
+				const warnings = await Promise.all(selected.map(m => this.stop(m)));
+				if (input.action === "close" && input.summary?.trim()) {
+					this.publish(this.board.append(coordinator, general, input.summary.trim(), [], "summary"));
+				}
+				return { stopped: selected.map(m => m.name), warnings: warnings.filter(Boolean) };
+			}
+		}
+	}
+
+	private async add(input: Management, launch: Launch, signal?: AbortSignal) {
+		const tasks = assignments(input, () => `worker-${++this.serial}`);
+		if (this.members.size + tasks.length > maxMembers) throw new Error(`At most ${maxMembers} workers per session.`);
+		const channels = (input.channels ?? [general]).map(ch => this.board.active(ch));
+		for (const { name } of tasks) if (this.members.has(name)) throw new Error(`@${name} already exists.`);
+
+		// Reserve the whole batch before yielding; every shard sees its peers, even during startup.
+		const members = tasks.map(({ name, brief }): Member => {
+			const m: Member = {
+				name, brief, title: input.title, model: launch.model, tools: launch.tools, run: { notify: true },
+				inbox: [], peerWakes: 0, cursor: this.board.latest,
+				opening: Promise.resolve().then(() => this.services.open(launch.cwd, input.workspace ?? "inherit", name)),
+			};
+			this.members.set(name, m);
+			for (const channel of channels) this.board.manage(name, { action: "channel", op: "subscribe", channel });
+			return m;
+		});
+		this.render();
+		const cancel = () => { for (const m of members) void this.stop(m); };
+		signal?.addEventListener("abort", cancel, { once: true });
+		try {
+			const workers = await Promise.all(members.map(async m => {
+				try {
+					m.workspace = await m.opening;
+					if (m.stopping) throw new Error("Start cancelled.");
+					const task = `Assignment for @${m.name} from @coordinator. Team: ${[...this.members.keys()].join(", ")}. ` +
+						`Channels: ${channels.join(", ") || "none"}.\n${m.brief}`;
+					await this.pool.start({
+						id: m.name, cwd: m.workspace.cwd, kind: "swarm", extension: this.services.extension,
+						model: launch.model, tools: launch.tools, thinking: launch.thinking, fork: launch.fork,
+						system: instructions(m.name, launch.instructions),
+					}, task);
+					if (m.stopping) throw new Error("Start cancelled.");
+					return this.snapshot(m);
+				} catch (error) {
+					const warning = await this.stop(m);
+					return { name: m.name, error: describe(error), warning };
+				}
+			}));
+			if (signal?.aborted) await Promise.all(members.map(m => this.stop(m)));
+			signal?.throwIfAborted();
+			return { workers };
+		} finally {
+			signal?.removeEventListener("abort", cancel);
+		}
+	}
+
+	private stop(m: Member) {
+		return m.stopping ??= this.release(m);
+	}
+
+	private async release(m: Member) {
+		const workspace = await m.opening.catch(() => undefined);
+		let warning: string | undefined;
+		try {
+			if (this.pool.get(m.name)) await this.pool.kill(m.name);
+			warning = await workspace?.release();
+		} catch (error) {
+			warning = `Check ${workspace?.cwd ?? m.name}: ${describe(error)}`;
+		}
+		this.members.delete(m.name);
+		this.board.forget(m.name);
+		if (warning) this.services.warn(warning);
+		this.publish();
+		return warning;
+	}
+
+	async dispose() {
+		this.closed = true;
+		this.mute();
+		this.publish();
+		this.observers.clear();
+		await Promise.all([...this.members.values()].map(m => this.stop(m)));
+		await this.pool.close();
+	}
+
+	async post(author: string, input: Post) {
+		if (this.closed) throw new Error("Session closed.");
+		const source = author === coordinator ? undefined : this.member(author).run;
+		const { entry, unknown, duplicate } = this.board.post(author, input, name =>
+			name === coordinator || (this.members.has(name) && !this.members.get(name)?.stopping));
+		const receipt = { id: entry.id, unknown, duplicate, queued: [] as string[], boardOnly: [] as string[] };
+		if (duplicate) return receipt;
+		const sends: Promise<void>[] = [];
+		if (source) source.last = entry;
+		const relay = source?.notify && entry.targets.includes(coordinator);
+		if (relay) source.notify = false;
+		for (const name of entry.targets) {
+			if (name === coordinator) continue;
+			const m = this.member(name);
+			if (this.muted || m.inbox.length >= 8 || (source && m.peerWakes >= maxPeerWakes)) {
+				receipt.boardOnly.push(name);
+				continue;
+			}
+			if (!source) m.peerWakes = 0;
+			m.inbox.push(entry);
+			receipt.queued.push(name);
+			sends.push(this.dispatch(m));
+		}
+		this.publish(entry, relay);
+		await Promise.all(sends);
+		return receipt;
+	}
+
+	private async dispatch(m: Member) {
+		if (m.run || m.stopping || m.switching || !m.inbox.length || this.closed || this.muted) return;
+		const inbox = m.inbox.splice(0);
+		const direct = inbox.some(e => e.author === coordinator);
+		if (!direct) m.peerWakes++;
+		const prompt = this.board.context(m.name, inbox, m.cursor);
+		m.cursor = this.board.latest;
+		const run = { notify: true };
+		m.run = run;
+		try {
+			await this.pool.send(m.name, prompt);
+		} catch (error) {
+			if (!m.stopping && m.run === run) this.finish(m, "failure", describe(error));
+		}
+	}
+
+	private settled(info: WorkerInfo) {
+		const m = this.members.get(info.id);
+		if (!m?.run || m.stopping || this.closed) return;
+		const failed = info.state === "failed";
+		this.finish(m, failed ? "failure" : "report", (failed ? info.error : info.text)?.trim() || info.state);
+	}
+
+	private finish(m: Member, kind: "report" | "failure", text: string) {
+		const { notify, last } = m.run!;
+		m.run = undefined;
+		const repeat = kind === "report" && last?.message === text;
+		m.result = repeat ? last : this.board.append(m.name, general, text, [], kind);
+		if (kind === "failure") m.inbox = [];
+		else void this.dispatch(m);
+		this.publish(m.result, notify || kind === "failure");
+	}
+
+	wait(input: Wait, signal?: AbortSignal) {
+		signal?.throwIfAborted();
+		const { timeout_ms = 30_000, mode = "all", since, channel } = input;
+		const board = since !== undefined || channel !== undefined;
+		if ((input.name && input.names) || (board && (input.name || input.names))) {
+			throw new Error("Wait for a name, names, or a board cursor, not a combination.");
+		}
+		const cursor = since ?? this.board.latest;
+		const read = () => this.board.read(coordinator, { since: cursor, channel });
+		if (board) read(); // validate before subscribing
+		const names = input.names ?? (input.name === undefined ? [...this.members.keys()] : [input.name]);
+		const members = board ? [] : names.map(n => this.member(n));
+		return new Promise((resolve, reject) => {
+			const remove = () => {
+				clearTimeout(timer);
+				this.waiters.delete(check);
+				signal?.removeEventListener("abort", abort);
+			};
+			const abort = () => { remove(); reject(signal?.reason); };
+			const finish = (reason: string, message?: Entry) => {
+				remove();
+				resolve(board ? { reason, ...read() } : { reason, message, workers: members.map(m => this.snapshot(m)) });
+			};
+			const check = (entry?: Entry) => {
+				if (this.closed) { finish("closed"); return false; }
+				if (board) {
+					if (!read().messages.length) return false;
+					finish("message");
+					return true;
+				}
+				const selected = members.some(m => m.name === entry?.author);
+				const done = (m: Member) => !!m.stopping || (!m.run && !m.switching);
+				if (selected && entry?.targets.includes(coordinator)) finish("message", entry);
+				else if (!members.length || (mode === "all" ? members.every(done) : members.some(done))) finish("settled");
+				return selected;
+			};
+			const timer = setTimeout(() => finish("timeout"), timeout_ms);
+			this.waiters.add(check);
+			signal?.addEventListener("abort", abort, { once: true });
+			check();
+		});
+	}
+}

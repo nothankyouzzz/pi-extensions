@@ -1,7 +1,8 @@
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { labels, presets, separator, sides, type Layout, type Line } from "./layout.ts";
-import { render, singleLine } from "./render.ts";
+import { cell, navigation, singleLine, viewport } from "@nothankyouzzz/pi-kit/ui";
+import { render } from "./render.ts";
 import type { Snapshot } from "./values.ts";
 
 export function draft(initial: Layout, available: Iterable<string>) {
@@ -72,16 +73,17 @@ export function editLayout(ctx: ExtensionCommandContext, initial: Layout, snapsh
 		let cursor = 0;
 		let page = 1;
 		function handleInput(data: string) {
-			if (keys.matches(data, "tui.select.cancel")) return done(undefined);
-			if (keys.matches(data, "tui.select.confirm")) return done(layout);
+			const command = navigation(data, keys);
+			if (command === "cancel") return done(undefined);
+			if (command === "confirm") return done(layout);
 			const left = matchesKey(data, "left");
 			const back = matchesKey(data, "shift+tab");
 			const tab = back || matchesKey(data, "tab");
 			const space = matchesKey(data, "space");
-			if (keys.matches(data, "tui.select.down") || data === "j") cursor = (cursor + 1) % count;
-			else if (keys.matches(data, "tui.select.up") || data === "k") cursor = (cursor + count - 1) % count;
-			else if (keys.matches(data, "tui.select.pageDown")) cursor = Math.min(count - 1, cursor + page);
-			else if (keys.matches(data, "tui.select.pageUp")) cursor = Math.max(0, cursor - page);
+			if (command === "down") cursor = (cursor + 1) % count;
+			else if (command === "up") cursor = (cursor + count - 1) % count;
+			else if (command === "pageDown") cursor = Math.min(count - 1, cursor + page);
+			else if (command === "pageUp") cursor = Math.max(0, cursor - page);
 			else if (left || matchesKey(data, "right") || space || tab) {
 				const delta = left || back ? -1 : 1;
 				if (cursor === 0) edit.cyclePreset(delta);
@@ -109,7 +111,7 @@ export function editLayout(ctx: ExtensionCommandContext, initial: Layout, snapsh
 				const groups = sides(layout);
 				const format = (label: string, value: string, example = "") => {
 					const w = width < 50 ? 15 : 21;
-					const name = truncateToWidth(label, w - 1, "…", true);
+					const name = cell(label, w - 1);
 					return name + " " + value.padEnd(13) + dim(example);
 				};
 				const sepName = layout.separator.trim() || layout.separator.length + " spaces";
@@ -131,7 +133,7 @@ export function editLayout(ctx: ExtensionCommandContext, initial: Layout, snapsh
 				const help = dim(hint + " · ↑↓ select");
 				const compact = height < header.length + 2;
 				page = Math.min(count, Math.max(1, height - (compact ? 0 : header.length + 1)));
-				const start = Math.min(Math.max(0, cursor - Math.floor(page / 2)), count - page);
+				const { start } = viewport(count, cursor - Math.floor(page / 2), page);
 				const body = rows.slice(start, start + page).map((text, i) =>
 					start + i === cursor ? accent(" › " + text) : "   " + text);
 				const lines = compact ? body : [...header, ...body, help];

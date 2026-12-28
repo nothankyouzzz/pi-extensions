@@ -1,20 +1,15 @@
 import { homedir } from "node:os";
 import { isAbsolute, relative, sep } from "node:path";
-import type { Usage } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext, ReadonlyFooterDataProvider } from "@earendil-works/pi-coding-agent";
 import { footerStatuses } from "@nothankyouzzz/pi-contracts";
 import { statusline } from "@nothankyouzzz/pi-contracts/statusline";
-import { labels } from "./layout.ts";
+import { money, tokens } from "@nothankyouzzz/pi-kit/format";
+import { summarizeUsage } from "@nothankyouzzz/pi-kit/usage";
+import { labels, optional } from "./layout.ts";
 
 export interface Snapshot {
 	values: Map<string, string>;
 	notices: string[];
-}
-
-function tokens(n: number) {
-	if (n < 1000) return String(n);
-	const unit = n >= 1e6 ? 1e6 : 1e3;
-	return (n / unit).toFixed(n < 10 * unit ? 1 : 0) + (unit === 1e6 ? "M" : "k");
 }
 
 export function shortPath(dir: string, home = homedir()) {
@@ -24,24 +19,7 @@ export function shortPath(dir: string, home = homedir()) {
 }
 
 function sessionStats(ctx: ExtensionContext) {
-	let input = 0, output = 0, cost = 0, hit: number | undefined;
-	function add(usage?: Usage) {
-		if (!usage) return;
-		input += usage.input + usage.cacheRead + usage.cacheWrite;
-		output += usage.output;
-		cost += usage.cost.total;
-	}
-	for (const entry of ctx.sessionManager.getEntries()) {
-		if (entry.type === "usage" || entry.type === "branch_summary" || entry.type === "compaction") add(entry.usage);
-		else if (entry.type === "message" && entry.message.role === "toolResult") add(entry.message.usage);
-		else if (entry.type === "message" && entry.message.role === "assistant") {
-			const u = entry.message.usage;
-			add(u);
-			const prompt = u.input + u.cacheRead + u.cacheWrite;
-			hit = prompt ? u.cacheRead / prompt * 100 : undefined;
-		}
-	}
-	return { input, output, cost, hit, context: ctx.getContextUsage() };
+	return { ...summarizeUsage(ctx.sessionManager.getEntries()), context: ctx.getContextUsage() };
 }
 
 // Session totals and context projection both walk history. Pi can render
@@ -61,7 +39,7 @@ export function makeSource(pi: ExtensionAPI, ctx: ExtensionContext, footer: Read
 		const { speed, usage, other } = footerStatuses(footer.getExtensionStatuses(), model?.provider);
 		const { components, notices } = statusline.read(other);
 		const values = new Map<string, string>();
-		for (const [id, text] of components) if (!labels.has(id) || id === "ttft" || id === "tps") values.set(id, text);
+		for (const [id, text] of components) if (!labels.has(id) || Object.hasOwn(optional, id)) values.set(id, text);
 
 		const branch = footer.getGitBranch();
 		const name = sm.getSessionName();
@@ -76,7 +54,7 @@ export function makeSource(pi: ExtensionAPI, ctx: ExtensionContext, footer: Read
 		}
 		if (speed) values.set("speed", speed);
 
-		const { input, output, cost, hit, context } = cached;
+		const { input, output, cost, latestHitPercent: hit, context } = cached;
 		const size = context?.contextWindow ?? model?.contextWindow;
 		if (size) {
 			const percent = context?.percent;
@@ -88,7 +66,7 @@ export function makeSource(pi: ExtensionAPI, ctx: ExtensionContext, footer: Read
 		if (input) values.set("input", "↑ " + tokens(input));
 		if (output) values.set("output", "↓ " + tokens(output));
 		if (hit !== undefined) values.set("cache", "CH " + hit.toFixed(1) + "%");
-		const price = cost > 0 ? "$" + cost.toFixed(cost < 10 ? 3 : 2) : undefined;
+		const price = cost > 0 ? money(cost) : undefined;
 		if (price) values.set("cost", price);
 		if (usage) values.set("quota", usage);
 		const billing = usage || price;

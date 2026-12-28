@@ -3,24 +3,32 @@ import { getAgentDir, type ExtensionAPI, type ExtensionCommandContext, type Exte
 import { isWorker } from "@nothankyouzzz/pi-contracts";
 import { readPreferencesFile, writePreferencesFile } from "@nothankyouzzz/pi-contracts/preferences";
 import { statusline } from "@nothankyouzzz/pi-contracts/statusline";
-import { RequestMetrics, type Turn } from "./collector.ts";
-import { finalStatus, liveStatus } from "./format.ts";
+import { RequestMetrics, type Progress, type Turn } from "./collector.ts";
+import { finalStatus, liveStatus, smoothRates } from "./format.ts";
 import { ENTRY_TYPE, History } from "./history.ts";
 import { openDashboard } from "./dashboard.ts";
 
-const TICK_MS = 150;
-const THROTTLE_MS = 80;
-const disabled = { enabled: false, persist: false };
+// One display clock. Deltas update measurements, not the render schedule.
+const FRAME_MS = 33;
+type Preferences = { enabled: boolean; persist: boolean; refreshMs?: number };
+const disabled: Preferences = { enabled: false, persist: false };
 const interactive = (ctx: ExtensionContext) => ctx.mode === "tui" && !isWorker();
 
-function preferences(path: string) {
+function preferences(path: string): Preferences {
 	const value = readPreferencesFile(path);
-	if (value === undefined) return { enabled: true, persist: false };
-	if (!value || typeof value !== "object" || Array.isArray(value)
-		|| Object.entries(value).some(([k, v]) => !["enabled", "persist"].includes(k) || typeof v !== "boolean")) {
-		throw new Error("Expected boolean enabled and persist settings.");
+	const result: Preferences = { enabled: true, persist: false };
+	if (value === undefined) return result;
+	if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Expected a JSON object.");
+	for (const [key, setting] of Object.entries(value)) {
+		if (key === "refreshMs") {
+			if (!Number.isInteger(setting) || setting < 16 || setting > 1000) throw new Error("refreshMs must be 16–1000 milliseconds.");
+			result.refreshMs = setting;
+		} else if (key === "enabled" || key === "persist") {
+			if (typeof setting !== "boolean") throw new Error(`${key} must be a boolean.`);
+			result[key] = setting;
+		} else throw new Error(`Unknown setting: ${key}`);
 	}
-	return { enabled: true, persist: false, ...value };
+	return result;
 }
 
 export default function metrics(pi: ExtensionAPI) {
@@ -30,7 +38,8 @@ export default function metrics(pi: ExtensionAPI) {
 	let prefs = disabled;
 	let request: RequestMetrics | undefined;
 	let timer: ReturnType<typeof setInterval> | undefined;
-	let lastPaint = 0;
+	let displayed: Progress | undefined;
+	let published: { ttft?: string; tps?: string } | undefined;
 	let pending: { turn: Turn; save: boolean } | undefined;
 
 	function loadBranch(ctx: ExtensionContext) {
@@ -40,18 +49,21 @@ export default function metrics(pi: ExtensionAPI) {
 
 	function publish(ctx: ExtensionContext) {
 		if (!interactive(ctx)) return;
-		lastPaint = performance.now();
-		const status = !prefs.enabled ? {} : request
-			? liveStatus(request.progress(history.scale(request.identity), lastPaint))
-			: finalStatus(history.turns.at(-1));
-		const { ttft, tone } = status;
-		statusline.publish(ctx, "ttft", tone && ttft ? ctx.ui.theme.fg(tone, ttft) : ttft);
-		statusline.publish(ctx, "tps", status.tps);
+		if (request) displayed = smoothRates(request.progress(history.scale(request.identity)), displayed);
+		const status = !prefs.enabled ? {} : displayed ? liveStatus(displayed) : finalStatus(history.turns.at(-1));
+		const { tone, tps } = status;
+		const ttft = tone && status.ttft ? ctx.ui.theme.fg(tone, status.ttft) : status.ttft;
+		// Each setStatus requests a Pi frame. The first-token time usually
+		// stays constant throughout decoding, even as the rate changes.
+		if (!published || published.ttft !== ttft) statusline.publish(ctx, "ttft", ttft);
+		if (!published || published.tps !== tps) statusline.publish(ctx, "tps", tps);
+		published = { ttft, tps };
 	}
 
 	function stop() {
 		clearInterval(timer);
 		timer = undefined;
+		displayed = undefined;
 		request = undefined;
 		pending = undefined;
 	}
@@ -65,6 +77,7 @@ export default function metrics(pi: ExtensionAPI) {
 
 	pi.on("session_start", (_event, ctx) => {
 		if (!interactive(ctx)) return;
+		published = undefined;
 		try {
 			prefs = preferences(path);
 		} catch (error) {
@@ -95,7 +108,7 @@ export default function metrics(pi: ExtensionAPI) {
 		const { provider = "unknown", id: model = "unknown" } = ctx.model ?? {};
 		request = new RequestMetrics({ provider, model }, ctx.thinkingLevel ?? pi.getThinkingLevel());
 		publish(ctx);
-		timer = setInterval(() => publish(ctx), TICK_MS);
+		timer = setInterval(() => publish(ctx), prefs.refreshMs ?? FRAME_MS);
 		timer.unref?.();
 	}
 
@@ -108,8 +121,7 @@ export default function metrics(pi: ExtensionAPI) {
 	});
 	pi.on("message_update", (event, ctx) => {
 		if (!request || ctx.mode !== "tui") return;
-		const now = performance.now();
-		if (request.update(event.assistantMessageEvent, now) && now - lastPaint >= THROTTLE_MS) publish(ctx);
+		if (request.update(event.assistantMessageEvent)) publish(ctx);
 	});
 
 	pi.on("message_end", ({ message }, ctx) => {

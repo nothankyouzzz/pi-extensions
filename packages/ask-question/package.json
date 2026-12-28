@@ -1,0 +1,41 @@
+{
+  "name": "@nothankyouzzz/pi-ask-question",
+  "version": "0.1.0",
+  "description": "Interactive single and multiple choice questions for Pi",
+  "type": "module",
+  "license": "SEE LICENSE IN LICENSE",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/nothankyouzzz/pi-extensions.git",
+    "directory": "packages/ask-question"
+  },
+  "keywords": [
+    "pi-package",
+    "pi-extension"
+  ],
+  "pi": {
+    "extensions": [
+      "./src/index.ts"
+    ]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-ai": "*",
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*",
+    "typebox": "*"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": [
+    "src"
+  ],
+  "dependencies": {
+    "@nothankyouzzz/pi-kit": "workspace:^",
+    "@nothankyouzzz/pi-contracts": "workspace:^"
+  },
+  "scripts": {
+    "check": "tsc --noEmit",
+    "test": "node --test test/*.test.ts"
+  }
+}

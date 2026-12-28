@@ -3,11 +3,12 @@ import { test, type TestContext } from "node:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { getKeybindings, visibleWidth, type Component } from "@earendil-works/pi-tui";
+import { getKeybindings, type Component } from "@earendil-works/pi-tui";
 import {
 	SessionManager, type ExtensionAPI, type ExtensionCommandContext, type RegisteredCommand,
 	type ReadonlyFooterDataProvider, type Theme,
 } from "@earendil-works/pi-coding-agent";
+import { assertFits, theme } from "../../../test-utils/tui.ts";
 import extension from "../src/index.ts";
 
 function fixture(t: TestContext) {
@@ -38,7 +39,6 @@ function fixture(t: TestContext) {
 	let footer: (Component & { dispose?(): void }) | undefined;
 	let editor: Component | undefined;
 	const errors: string[] = [];
-	const theme = { fg: (_: string, text: string) => text, bold: (text: string) => text } as Theme;
 	const tui = { terminal: { rows: 15 }, requestRender() {} };
 	const ctx = {
 		sessionManager: sm, hasUI: true, mode: "tui", model: { id: "m1", provider: "routed", reasoning: true },
@@ -94,6 +94,8 @@ test("actual session entries supply billing, cache and context; hot renders do n
 	assert.match(f.render()![1], /CH 50.0% · \$0.600/);
 	f.statuses.set("provider.usage:routed", "5h 88%");
 	f.statuses.set("statusline:tps", "55 t/s");
+	f.statuses.set("statusline:subagents", "agents 2");
+	f.statuses.set("statusline:swarm", "swarm 1");
 	for (let i = 0; i < 50; i++) {
 		const rows = f.render()!;
 		assert.match(rows[0], /\(routed\) m1 · high · fast/);
@@ -132,8 +134,7 @@ test("real Pi key decoding: preview, move, toggle, cancel, save, disable and res
 	assert.ok(f.preview().some(line => line.includes("high · +10 · fast")));
 	for (const width of [9, 20, 32, 63]) {
 		const preview = f.preview(width);
-		assert.ok(preview.length <= f.tui.terminal.rows);
-		assert.ok(preview.every(row => visibleWidth(row) <= width));
+		assertFits(preview, width, f.tui.terminal.rows);
 	}
 	f.key("\r");
 	await save;
@@ -151,6 +152,20 @@ test("real Pi key decoding: preview, move, toggle, cancel, save, disable and res
 	await f.run("minimal");
 	assert.equal(f.render()?.length, 2); // one configured row plus the extension notice
 	assert.deepEqual(f.errors, []);
+});
+
+test("worker slots can be positioned without enabling either optional plugin by default", async t => {
+	const f = fixture(t);
+	f.emit("session_start");
+	f.statuses.set("statusline:subagents", "agents 2");
+	f.statuses.set("statusline:swarm", "swarm 1");
+	assert.doesNotMatch(f.render()!.join(" "), /agents 2|swarm 1/);
+	writeFileSync(f.path, JSON.stringify({ lines: [{ left: ["subagents", "swarm"], right: [] }] }));
+	await f.run("reload");
+	assert.equal(f.render()![0], "agents 2 · swarm 1");
+	f.statuses.delete("statusline:subagents");
+	f.statuses.delete("statusline:swarm");
+	assert.deepEqual(f.render(), ["Indexing"]);
 });
 
 test("malformed or concurrently edited settings are never overwritten by the editor", async t => {

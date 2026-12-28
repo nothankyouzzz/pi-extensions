@@ -51,7 +51,8 @@ Use one or two rows. Each row has a left and right array; each ID can appear onc
 | `context`, `cache` | Estimated context usage (unknown after compaction until the next response) and the most recent assistant prompt's cache-read share. |
 | `cost`, `input`, `output` | Session totals across all branches and models. Input includes cache reads and writes. |
 | `speed`, `quota` | Active provider status slots. `usage` shows quota when available, otherwise nonzero estimated session cost. |
-| `ttft`, `tps` | Optional live first-token latency and throughput. |
+| `ttft`, `tps` | Optional live first-token latency and throughput. [pi-metrics controls the cadence](../metrics#live-display). |
+| `subagents`, `swarm` | Optional counts of busy workers. Off in the presets; idle workers leave no placeholder. |
 | Other IDs | A component published with [pi-contracts](../contracts#compose-a-footer), e.g. `git-changes`. Live components appear in the editor even before you choose a position. |
 
 An invalid document is reported, not overwritten. Fix it and use `/statusline reload`. If replacing a combined metrics/footer extension, remove that extension before loading these packages to avoid duplicate commands and hooks.

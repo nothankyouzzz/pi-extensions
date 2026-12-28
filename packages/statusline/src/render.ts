@@ -1,12 +1,8 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { sliceByColumn, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { singleLine } from "@nothankyouzzz/pi-kit/ui";
 import { separator, type Layout } from "./layout.ts";
 import type { Snapshot } from "./values.ts";
-
-// Preserve theme SGR colors, but not cursor controls or embedded line breaks.
-export function singleLine(text: string) {
-	return text.replace(/\x1b(?!\[[0-9;:]*m)|[\x00-\x1a\x1c-\x1f\x7f-\x9f]/g, " ").trim();
-}
 
 const priority: Record<string, number> = {
 	session: 1, provider: 2, input: 3, output: 3, git: 4, speed: 5, cache: 6,

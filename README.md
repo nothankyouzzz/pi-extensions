@@ -1,6 +1,6 @@
 # pi-extensions
 
-Five [Pi](https://pi.dev) extensions you can use independently, plus a small library for authors who want their extensions to work together.
+Nine independently installable [Pi](https://pi.dev) extensions. Use the ones you need; none requires a second extension to start.
 
 | Package | What you get |
 | --- | --- |
@@ -9,7 +9,16 @@ Five [Pi](https://pi.dev) extensions you can use independently, plus a small lib
 | [pi-session-cwd](packages/session-cwd) | Move or fork the full conversation into another working directory with `/cd`. |
 | [pi-statusline](packages/statusline) | Preview a one- or two-line footer, arrange components and save the layout from `/statusline`. |
 | [pi-metrics](packages/metrics) | Measure latency and throughput locally. Compare providers with `/metrics` or `/perf`. |
-| [pi-contracts](packages/contracts) | Read provider capabilities, prepare side conversations and compose footer statuses. This is a library, not a Pi extension. |
+| [pi-ask-question](packages/ask-question) | Let the model collect single, multiple and free-text answers with `ask_question`. |
+| [pi-context](packages/context) | Inspect remaining context, estimated category sizes, tool definitions and large inputs with `/context`. |
+| [pi-subagent](packages/subagent) | Delegate to warm conversations, send follow-ups and inspect the tree with `/subagents`. |
+| [pi-swarm](packages/swarm) | Run named workers on a shared board with channels, mentions and a live `/swarm` view. |
+
+Libraries for extension authors (not Pi plugins):
+
+- [pi-contracts](packages/contracts) defines how independent extensions exchange provider capabilities and footer slots.
+- [pi-kit](packages/kit) supplies display helpers, scrollable reports, formatting and session usage calculations.
+- [pi-workers](packages/workers) manages local Pi CLI processes, message routing and Git worktrees. Both delegation plugins use it; neither imports the other.
 
 **Release status:** source checkout only. The `@nothankyouzzz` npm scope is provisional. No public npm installation is required.
 
@@ -27,9 +36,17 @@ pi -e ./packages/clipboard-images
 pi -e ./packages/openai
 pi -e ./packages/statusline
 pi -e ./packages/metrics
+pi -e ./packages/ask-question
+pi -e ./packages/context
+pi -e ./packages/subagent
+pi -e ./packages/swarm
 ```
 
 For persistent installation, use `pi install ./packages/<directory>` (for example `pi install ./packages/session-cwd`), then run `/reload` in an existing session. Pi loads local packages from this checkout. Keep it in place while they are installed. Don't load two extensions that replace the same provider, editor or footer.
+
+**Worker model:** [Set a shared default](packages/workers#default-model) in `workers.json` for both delegation plugins, independently of your main model.
+
+**Before delegating:** `pi` must be on PATH. Only start workers in projects you trust. They use your system permissions and may make billable requests. A worktree separates edits, not permissions. Close active tasks before reloading or switching sessions. See each package's README for tools and limits.
 
 **Before using native compaction:** Pi needs the OpenAI extension to replay encrypted checkpoints. If you plan to remove the extension, [convert those sessions to text first](packages/openai/COMPACTION.md).
 
@@ -39,18 +56,21 @@ For persistent installation, use `pi install ./packages/<directory>` (for exampl
 - A pasted image is attached when you send the message. Its contents go to the model provider you have selected. Merely typing a path does not attach a file.
 - `/cd` transfers the full session tree locally. Only switch to a project whose extensions you trust with this history.
 - The statusline reads Pi's session usage and UI statuses. It does not collect timing data. Metrics calculates timing locally. New measurements stay in memory unless you opt in to session recording with `/metrics persist on`.
-- The contracts library does not open connections or register any tools.
+- Context inspection runs locally. Submitted questionnaire answers become tool results in the conversation, so don't include secrets.
+- Delegation starts local Pi processes. Their prompts, selected history when forking, messages, tools and replies can go to the selected providers. A swarm board is public to its participants, **not** a private message service. Worker sessions can remain on disk. Check any retained worktree before deleting it.
+- Shared libraries do not start services or register tools when imported.
 
 ## Development
 
 ```sh
-pnpm check          # build contracts, then type-check source and tests
+pnpm check          # build shared libraries, then type-check source, fixtures and tests
 pnpm test           # local fixtures and mocked model transports
 pnpm run pack:all   # write the package archives to artifacts/
-pnpm run smoke      # install those archives offline and load them in Pi
+pnpm run smoke      # offline install, Pi loader checks and a real CLI worker round trip
+pnpm run exercise   # run the worker round trip directly against the source checkout
 ```
 
-The smoke check verifies the dependency range, license files and extension registration. It does not sign in or make a model request. Packages are versioned independently with Changesets. For a user-visible change, run `pnpm changeset`.
+The smoke check verifies workspace dependency ranges, license files and registration, then exercises the installed packages against an isolated Pi home and local scripted provider. No sign-in or live provider account is used. The worker integration test targets Linux, Git and Node 24. Packages are versioned independently with Changesets. For a user-visible change, run `pnpm changeset`.
 
 ## License
 

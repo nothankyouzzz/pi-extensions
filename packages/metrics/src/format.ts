@@ -1,20 +1,10 @@
 import { failed, type Progress, type Turn } from "./collector.ts";
 
-export function duration(ms?: number): string {
-	if (ms === undefined) return "-";
-	if (ms < 1_000) return `${Math.round(ms)}ms`;
-	return `${Number((ms / 1_000).toFixed(ms < 10_000 ? 2 : 1))}s`;
-}
+import { duration, tokens } from "@nothankyouzzz/pi-kit/format";
 
 export function speed(value: number): string {
 	if (value <= 0) return "-";
 	return value >= 100 ? String(Math.round(value)) : value.toFixed(1);
-}
-
-export function tokens(count: number): string {
-	if (count < 1_000) return String(Math.round(count));
-	const unit = count < 1_000_000 ? 1_000 : 1_000_000;
-	return (count / unit).toFixed(count < unit * 10 ? 1 : 0) + (unit === 1_000 ? "k" : "M");
 }
 
 interface Status {
@@ -23,9 +13,24 @@ interface Status {
 	tps?: string;
 }
 
+/** A 120 ms time constant absorbs transport bursts independently of the
+ * display cadence. Never smooth timestamps, counts, or completed measurements. */
+export function smoothRates(next: Progress, previous?: Progress): Progress {
+	if (next.average === undefined || previous?.average === undefined) return next;
+	const weight = -Math.expm1(-(next.elapsedMs - previous.elapsedMs) / 120);
+	const blend = (from: number, to: number) => from + (to - from) * weight;
+	return {
+		...next,
+		average: blend(previous.average, next.average),
+		instant: previous.instant !== undefined && next.instant !== undefined
+			? blend(previous.instant, next.instant) : next.instant,
+	};
+}
+
 export function liveStatus(p: Progress): Status {
 	if (p.ttftMs === undefined) {
-		return { ttft: `prefill ${duration(p.elapsedMs)}…`, tone: p.elapsedMs > 15_000 ? "warning" : "muted" };
+		const elapsed = p.elapsedMs < 1000 ? duration(p.elapsedMs) : (p.elapsedMs / 1000).toFixed(2) + "s";
+		return { ttft: `prefill ${elapsed}…`, tone: p.elapsedMs > 15_000 ? "warning" : "muted" };
 	}
 	const ttft = `ttft ${duration(p.ttftMs)}`;
 	if (p.average === undefined) return { ttft, tps: `~${tokens(p.tokens!)} tok` };

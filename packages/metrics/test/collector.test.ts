@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { RequestMetrics } from "../src/collector.ts";
-import { finalStatus, liveStatus } from "../src/format.ts";
+import { finalStatus, liveStatus, smoothRates } from "../src/format.ts";
 import { History } from "../src/history.ts";
 import { summarize } from "../src/dashboard.ts";
 import { legacy, message, saved } from "./fixtures.ts";
@@ -30,14 +30,35 @@ test("streaming includes calibrated thinking, text and a bounded instant window"
 	stream.update({ ...partial, type: "thinking_delta", delta: "abcd" }, 200);
 	assert.deepEqual(liveStatus(stream.progress(2, 300)), { ttft: "ttft 200ms", tps: "~2 tok" });
 	stream.update({ ...partial, type: "text_delta", delta: "中文测试" }, 700);
-	assert.equal(liveStatus(stream.progress(2, 900)).tps, "~11.4 t/s");
-	assert.equal(liveStatus(stream.progress(2, 1_200)).tps, "~8.0 t/s (7.5)");
-	assert.equal(liveStatus(stream.progress(2, 2_300)).tps, "~3.8 t/s (3.6)");
+	assert.equal(liveStatus(stream.progress(2, 900)).tps, "~11.5 t/s");
+	assert.equal(liveStatus(stream.progress(2, 1_200)).tps, "~8.1 t/s (8.1)");
+	assert.equal(liveStatus(stream.progress(2, 2_300)).tps, "~3.8 t/s (3.0)");
 	assert.equal(liveStatus(stream.progress(2, 3_200)).tps, "~2.7 t/s");
 	const result = stream.finish({ ...message, usage: { ...message.usage, output: 0 } }, 2, 4_200);
 	assert.equal(result.ttfaMs, 700);
 	assert.equal(result.outputTokens, 8);
 	assert.equal(finalStatus(result).tps, "~2.0 t/s");
+});
+
+test("prefill keeps a stable decimal width as it counts seconds", () => {
+	for (const [elapsedMs, text] of [[1000, "1.00s"], [1100, "1.10s"], [1120, "1.12s"], [16000, "16.00s"]] as const) {
+		assert.equal(liveStatus({ elapsedMs }).ttft, "prefill " + text + "…");
+	}
+});
+
+test("display smoothing depends on elapsed time, not how many frames were rendered", () => {
+	const first = { elapsedMs: 2000, ttftMs: 700, average: 20, instant: 10 };
+	const sample = { elapsedMs: 2120, ttftMs: 700, average: 60, instant: 50 };
+	const atOnce = smoothRates(sample, first);
+	const mid = smoothRates({ ...sample, elapsedMs: 2060 }, first);
+	const twice = smoothRates(sample, mid);
+	assert.ok(atOnce.average! > 20 && atOnce.average! < 60);
+	assert.ok(atOnce.instant! > 10 && atOnce.instant! < 50);
+	assert.ok(Math.abs(atOnce.average! - twice.average!) < 1e-10);
+	assert.ok(Math.abs(atOnce.instant! - twice.instant!) < 1e-10);
+	assert.equal(atOnce.ttftMs, 700);
+	assert.equal(smoothRates({ ...sample, instant: undefined }, mid).instant, undefined);
+	assert.equal(sample.average, 60);
 });
 
 test("tool-only output counts as an answer; short decodes fall back to E2E; errors hide speed", () => {

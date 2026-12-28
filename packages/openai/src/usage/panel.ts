@@ -1,6 +1,7 @@
 import type { ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import type { Usage } from "@earendil-works/pi-ai";
-import { matchesKey, truncateToWidth } from "@earendil-works/pi-tui";
+import { money } from "@nothankyouzzz/pi-kit/format";
+import { meter, showReport } from "@nothankyouzzz/pi-kit/ui";
+import { summarizeUsage } from "@nothankyouzzz/pi-kit/usage";
 import { providerCapabilities, type QuotaPool } from "@nothankyouzzz/pi-contracts";
 import { route } from "../routes.ts";
 import { expires } from "./store.ts";
@@ -16,23 +17,12 @@ export function remaining(percent: number) {
 }
 
 function sessionStats(ctx: ExtensionContext) {
-	let input = 0, cached = 0, output = 0, cost = 0;
-	function add(usage?: Usage) {
-		if (!usage) return;
-		input += usage.input + usage.cacheRead + usage.cacheWrite;
-		cached += usage.cacheRead;
-		output += usage.output;
-		cost += usage.cost.total;
-	}
-	for (const entry of ctx.sessionManager.getEntries()) {
-		if (entry.type === "usage" || entry.type === "compaction" || entry.type === "branch_summary") add(entry.usage);
-		else if (entry.type === "message" && (entry.message.role === "assistant" || entry.message.role === "toolResult")) add(entry.message.usage);
-	}
-	const hit = input ? (cached / input * 100).toFixed(1) + "%" : "—";
+	const { input, output, sessionHitPercent, cost } = summarizeUsage(ctx.sessionManager.getEntries());
+	const hit = sessionHitPercent === undefined ? "—" : sessionHitPercent.toFixed(1) + "%";
 	return [
 		`Input            ${input.toLocaleString("en-US")}   ·   ${hit} cached`,
 		`Output           ${output.toLocaleString("en-US")}`,
-		`Estimated cost   $${cost.toFixed(2)}`,
+		`Estimated cost   ${money(cost, 2)}`,
 	];
 }
 
@@ -51,8 +41,7 @@ function describe(limit: QuotaPool, now: number) {
 			lines.push(`${name}   stale · waiting for the next response`);
 			continue;
 		}
-		const full = Math.round(window.left / 5);
-		lines.push(`${name.padEnd(6)}${"█".repeat(full)}${"░".repeat(20 - full)}  ${remaining(window.left)} left`);
+		lines.push(`${name.padEnd(6)}${meter(window.left / 100, 20)}  ${remaining(window.left)} left`);
 		if (window.reset) {
 			const when = new Date(window.reset).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 			lines.push(`       Resets in ${elapsed(window.reset - now)} · ${when}`);
@@ -69,7 +58,7 @@ export async function showUsage(ctx: ExtensionCommandContext) {
 	if (source === "codex") heading = "OpenAI Codex";
 	if (source === "openai") heading = ctx.modelRegistry.isUsingOAuth(model) ? "OpenAI · ChatGPT plan" : "OpenAI · API key";
 	const now = Date.now();
-	const rows = [heading, ""];
+	const rows: string[] = [];
 	const pools = providerCapabilities(ctx.modelRegistry, model.provider)?.getUsage?.(model);
 	if (pools?.length) {
 		for (const limit of pools) rows.push(...describe(limit, now), "");
@@ -77,26 +66,9 @@ export async function showUsage(ctx: ExtensionCommandContext) {
 		rows.push(source === "codex" ? "No quota reported yet · updates on responses" : "No Codex quota on this route", "");
 	}
 	rows.push("Session · all models", ...sessionStats(ctx));
-	await ctx.ui.custom<void>((tui, theme, _keys, done) => {
-		let offset = 0;
-		return {
-			invalidate() {},
-			handleInput(key) {
-				if (matchesKey(key, "escape") || matchesKey(key, "enter") || key === "q") return done();
-				if (key === "j" || matchesKey(key, "down")) offset++;
-				if (key === "k" || matchesKey(key, "up")) offset--;
-				tui.requestRender();
-			},
-			render(width) {
-				const height = Math.max(1, tui.terminal.rows - 7);
-				offset = Math.max(0, Math.min(offset, rows.length - height));
-				const line = (s: string) => truncateToWidth("  " + s, width);
-				const rule = theme.fg("border", "─".repeat(width));
-				const hint = (height < rows.length ? "↑/↓ scroll · " : "") + "Esc close";
-				return [rule, ...rows.slice(offset, offset + height).map(s =>
-					line(s === heading || s.startsWith("Session ·") ? theme.fg("accent", s) : s)),
-					line(theme.fg("dim", hint)), rule];
-			},
-		};
-	}, { overlay: true, overlayOptions: { width: 66, margin: 1 } });
+	await showReport(ctx, {
+		width: 66,
+		title: () => heading,
+		rows: theme => rows.map(s => s.startsWith("Session ·") ? theme.fg("accent", s) : s),
+	});
 }

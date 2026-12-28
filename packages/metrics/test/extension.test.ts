@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { getAgentDir, type ExtensionAPI, type ExtensionCommandContext, type RegisteredCommand, type SessionEntry } from "@earendil-works/pi-coding-agent";
-import { type Component, visibleWidth } from "@earendil-works/pi-tui";
+import type { Component } from "@earendil-works/pi-tui";
+import { assertFits } from "../../../test-utils/tui.ts";
 import metrics from "../src/index.ts";
 import { legacy, message, saved } from "./fixtures.ts";
 
@@ -19,8 +20,11 @@ function harness(t: TestContext, mode = "tui", worker = false) {
 
 	let now = 0;
 	const timers = new Map<object, () => void>();
+	const intervals: number[] = [];
+	const writes: string[] = [];
 	t.mock.method(performance, "now", () => now);
-	t.mock.method(globalThis, "setInterval", (tick: () => void) => {
+	t.mock.method(globalThis, "setInterval", (tick: () => void, ms: number) => {
+		intervals.push(ms);
 		const handle = { unref() {} };
 		timers.set(handle, tick);
 		return handle;
@@ -37,7 +41,7 @@ function harness(t: TestContext, mode = "tui", worker = false) {
 	const ui = {
 		theme: { fg: (tone: string, text: string) => tone + ":" + text },
 		notify(text: string) { notices.push(text); },
-		setStatus(name: string, value?: string) { statuses.set(name, value); },
+		setStatus(name: string, value?: string) { writes.push(name); statuses.set(name, value); },
 		async custom(factory: (...args: object[]) => Component) {
 			overlay = factory(
 				{ terminal: { rows: 24 }, requestRender() {} },
@@ -57,7 +61,7 @@ function harness(t: TestContext, mode = "tui", worker = false) {
 
 	const emit = (event: string, payload: unknown = {}) => handlers.get(event)!(payload, ctx);
 	return {
-		path: join(dir, "metrics.json"), branch, statuses, notices, appended, timers, emit,
+		path: join(dir, "metrics.json"), branch, statuses, notices, appended, timers, intervals, writes, emit,
 		command: (args: string, name = "metrics") => commands.get(name)!(args, ctx as unknown as ExtensionCommandContext),
 		advance(ms: number) { now += ms; for (const tick of timers.values()) tick(); },
 		start() {
@@ -101,6 +105,45 @@ test("default is in-memory only; the two statusline slots follow stream, branch 
 	h.emit("session_shutdown");
 	assert.equal(h.timers.size, 0);
 	assert.deepEqual([...h.statuses.values()], [undefined, undefined]);
+});
+
+test("only first token and completion bypass the steady display clock", t => {
+	const h = harness(t);
+	h.emit("session_start");
+	h.start();
+	assert.equal(h.intervals.at(-1), 33);
+	h.advance(330);
+	h.delta();
+	assert.equal(h.statuses.get("statusline:ttft"), "ttft 330ms");
+	h.writes.length = 0;
+	for (let i = 0; i < 80; i++) h.delta();
+	assert.deepEqual(h.writes, []);
+	h.advance(33);
+	assert.deepEqual(h.writes, ["statusline:tps"]);
+	h.advance(33);
+	assert.equal(h.writes.length, 1, "an unchanged frame does not request another draw");
+	h.advance(934);
+	h.finish();
+	assert.equal(h.statuses.get("statusline:tps"), "100 t/s");
+	assert.equal(h.timers.size, 0);
+});
+
+test("custom cadence survives preference changes and invalid timers never start", async t => {
+	const h = harness(t);
+	writeFileSync(h.path, '{"refreshMs":50}');
+	h.emit("session_start");
+	h.start();
+	assert.equal(h.intervals.at(-1), 50);
+	await h.command("off");
+	assert.equal(JSON.parse(readFileSync(h.path, "utf8")).refreshMs, 50);
+	assert.equal(h.timers.size, 0);
+	for (const invalid of ["33", 15, 20.5, 1001]) {
+		writeFileSync(h.path, JSON.stringify({ refreshMs: invalid }));
+		await h.command("on");
+		assert.match(h.notices.at(-1)!, /refreshMs/);
+		h.start();
+		assert.equal(h.timers.size, 0);
+	}
 });
 
 test("recording is opt-in, metadata-only, and clear never edits the session", async t => {
@@ -208,8 +251,7 @@ test("overlay stays within narrow widths, scrolls, exposes token splits, clears 
 	await h.command("", "perf");
 	for (const width of [0, 1, 3, 8, 12, 23, 48, 80, 104, 116]) {
 		const rows = h.render(width);
-		assert.ok(rows.length <= 22);
-		for (const row of rows) assert.ok(visibleWidth(row) <= width, `${width}: ${row}`);
+		assertFits(rows, width, 22);
 	}
 	const top = h.render().join("\n");
 	assert.match(top, /Per-Model Summary/);
