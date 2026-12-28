@@ -1,6 +1,6 @@
 import { copyToClipboard, type ExtensionAPI, type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { inspect } from "./inspect.ts";
-import { createPanel } from "./panel.ts";
+import { createPanel, panelHeight } from "./panel.ts";
 import { pages, textReport } from "./report.ts";
 
 function showText(ctx: ExtensionCommandContext, message: string) {
@@ -24,11 +24,18 @@ export default function context(pi: ExtensionAPI) {
 			if (!page) return showText(ctx, "Usage: /context [messages|tools|heaviest|text]");
 			const snapshot = inspect(pi, ctx);
 			if (ctx.mode !== "tui" || !ctx.hasUI || arg === "text") return showText(ctx, textReport(snapshot, page));
-			await ctx.ui.custom<void>((tui, theme, keys, done) => createPanel(snapshot, page, {
-				theme, keys, close: done, copy: copyToClipboard,
-				height: () => Math.max(1, tui.terminal.rows - 2),
-				redraw: () => tui.requestRender(),
-			}), { overlay: true, overlayOptions: { width: 90, margin: 1 } });
+			// Keep the tab bar still when switching to a shorter report.
+			let rows: () => number = () => panelHeight;
+			await ctx.ui.custom<void>((tui, theme, keys, done) => {
+				rows = () => tui.terminal.rows;
+				return createPanel(snapshot, page, {
+					theme, keys, close: done, copy: copyToClipboard,
+					height: () => Math.max(1, rows() - 2),
+					redraw: () => tui.requestRender(),
+				});
+			}, { overlay: true, overlayOptions: () => ({
+				width: 90, margin: 1, row: Math.max(1, Math.floor((rows() - panelHeight) / 2)),
+			}) });
 		},
 	});
 }

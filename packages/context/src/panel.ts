@@ -1,8 +1,9 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { matchesKey, visibleWidth, wrapTextWithAnsi, type Component, type KeybindingsManager } from "@earendil-works/pi-tui";
-import { cell, meter, navigation, panel, tabs, viewport } from "@nothankyouzzz/pi-kit/ui";
+import { cell, navigation, navStep, panel, relativeBar, tabs, viewport } from "@nothankyouzzz/pi-kit/extension";
+import { overviewLines } from "./overview.ts";
 import type { Snapshot } from "./inspect.ts";
-import { pages, report, summary, type Page, type Row } from "./report.ts";
+import { pages, report, share, summary, type Page, type Row } from "./report.ts";
 
 interface Controls {
 	theme: Theme;
@@ -13,17 +14,55 @@ interface Controls {
 	copy(text: string): Promise<void>;
 }
 
-function renderRow(row: Row, width: number, theme: Theme) {
-	if (row.style === "heading") return theme.bold(theme.fg("accent", row.label));
+export const panelHeight = 21;
+
+type Detail = Row & { peak: number };
+
+// Use the largest item in each group as a visual reference. The numeric
+// share still uses the group's total, not the length of the longest line.
+function detailRows(snapshot: Snapshot, page: Page, width: number, height: number) {
+	const rows: (Detail | string)[] = [];
+	const data = report(snapshot, page);
+	for (let i = 0; i < data.length;) {
+		const start = i;
+		let peak = 0;
+		do {
+			peak = Math.max(peak, data[i++].fraction ?? 0);
+		} while (i < data.length && data[i].style !== "heading");
+		if (start && height >= 10) rows.push("");
+		for (const row of data.slice(start, i)) {
+			if (row.style === "note" && width >= 8) {
+				for (const label of wrapTextWithAnsi(row.label, width)) rows.push({ ...row, label, peak });
+			} else rows.push({ ...row, peak });
+		}
+	}
+	return rows;
+}
+
+function renderRow(row: Detail, width: number, theme: Theme) {
 	if (row.style === "note") return theme.fg("muted", row.label);
-	const value = row.value ?? "";
-	const valueWidth = Math.min(width, Math.max(width >= 45 ? 12 : 0, visibleWidth(value)));
-	const bar = width >= 45 && row.fraction !== undefined
-		? theme.fg("accent", meter(row.fraction, Math.min(24, Math.floor(width / 4)))) : "";
-	const gap = bar ? 2 : 1;
-	const labelWidth = width - valueWidth - visibleWidth(bar) - gap;
-	const prefix = labelWidth > 0 ? cell(row.label, labelWidth) + " " + (bar ? `${bar} ` : "") : "";
-	return prefix + theme.fg(row.style === "warning" ? "warning" : "text", cell(value, valueWidth, "right"));
+	const heading = row.style === "heading";
+	const value = heading ? "Tokens" : row.value ?? "";
+	const amountWidth = Math.min(width, Math.max(width >= 45 ? 10 : 0, visibleWidth(value)));
+	const showShare = width >= 40;
+	const barWidth = width >= 56 ? Math.min(22, Math.floor(width / 4)) : 0;
+	const labelWidth = width - amountWidth - (showShare ? 8 : 0) - (barWidth ? barWidth + 2 : 1);
+	if (heading) {
+		const name = theme.bold(theme.fg("accent", row.label));
+		if (width < 56) return name;
+		const bar = row.peak ? "Relative size" : "";
+		const share = row.peak ? "Share" : "";
+		return cell(name, labelWidth) + theme.fg("muted",
+			" " + cell(bar, barWidth) + " " + cell(value, amountWidth, "right") + cell(share, 8, "right"));
+	}
+	let line = labelWidth > 0 ? cell(row.label, labelWidth) + " " : "";
+	const ratio = row.fraction;
+	if (barWidth) line += relativeBar(theme, "mdLink", ratio, row.peak, barWidth) + " ";
+	line += theme.fg("text", cell(value, amountWidth, "right"));
+	if (showShare && ratio !== undefined) {
+		line += theme.fg("muted", cell(share(ratio), 8, "right"));
+	}
+	return line;
 }
 
 function labels(width: number, index: number) {
@@ -42,7 +81,7 @@ export function createPanel(snapshot: Snapshot, initial: Page, controls: Control
 	let notice = "";
 	let copying = false;
 	let closed = false;
-	let layout: { width: number; rows: Row[] } | undefined;
+	let layout: { width: number; height: number; rows: (Detail | string)[] } | undefined;
 
 	function select(next: number) {
 		index = (next + pages.length) % pages.length;
@@ -81,10 +120,7 @@ export function createPanel(snapshot: Snapshot, initial: Page, controls: Control
 			if (nav === "cancel" || nav === "confirm" || matchesKey(data, "q") || matchesKey(data, "ctrl+c")) {
 				closed = true;
 				controls.close();
-			} else if (nav === "up") scroll(offset - 1);
-			else if (nav === "down") scroll(offset + 1);
-			else if (nav === "pageUp") scroll(offset - pageHeight);
-			else if (nav === "pageDown") scroll(offset + pageHeight);
+			} else if (nav) scroll(offset + navStep(nav, pageHeight));
 			else if (matchesKey(data, "home")) scroll(0);
 			else if (matchesKey(data, "end")) scroll(Infinity);
 			else if (matchesKey(data, "left") || matchesKey(data, "shift+tab")) select(index - 1);
@@ -110,25 +146,43 @@ export function createPanel(snapshot: Snapshot, initial: Page, controls: Control
 			}
 		},
 		render(width) {
-			const height = Math.min(24, controls.height());
+			const height = Math.min(panelHeight, controls.height());
 			if (width < 1 || height < 1) return [];
 			const framed = height >= 6 && width >= 24;
-			const inner = framed ? width - 4 : width;
+			const padding = framed && width >= 56 ? " " : "";
+			const inner = width - (framed ? 4 : 0) - 2 * padding.length;
 			const showTabs = height >= 2 && inner >= 12;
-			tabStart = framed ? 2 : 0;
+			const dividers = framed && height >= 18;
+			tabStart = framed ? 2 + padding.length : 0;
 			tabRow = !showTabs ? -1 : framed ? 1 : 0;
 			tabLabels = showTabs ? labels(inner, index) : [];
-			pageHeight = height - (framed ? 3 : 0) - (showTabs ? 1 : 0);
-			if (layout?.width !== inner) {
-				const rows = report(snapshot, pages[index]).flatMap(row => row.style === "note" && inner >= 8
-					? wrapTextWithAnsi(row.label, inner).map(label => ({ ...row, label })) : [row]);
-				layout = { width: inner, rows };
+			pageHeight = height - (framed ? 3 : 0) - (showTabs ? 1 : 0) - (dividers ? 2 : 0);
+			if (layout?.width !== inner || layout.height !== pageHeight) {
+				const page = pages[index];
+				const rows = page === "Overview" ? overviewLines(snapshot, theme, inner, pageHeight)
+					: detailRows(snapshot, page, inner, pageHeight);
+				layout = { width: inner, height: pageHeight, rows };
 			}
 			const { rows } = layout;
 			const { start, end } = viewport(rows.length, offset, pageHeight);
 			offset = start;
-			const body = rows.slice(start, end).map(row => renderRow(row, inner, theme));
-			if (showTabs) body.unshift(tabs(theme, tabLabels, index));
+			const body = rows.slice(start, end).map(row => typeof row === "string" ? row : renderRow(row, inner, theme));
+			if (dividers) {
+				const rule = theme.fg("borderMuted", "─".repeat(inner));
+				body.unshift(rule);
+				body.push(rule);
+			}
+			if (showTabs) {
+				let bar = tabs(theme, tabLabels, index);
+				const room = inner - visibleWidth(bar) - 2;
+				if (snapshot.modelLabel && room >= 12) {
+					const label = visibleWidth(snapshot.modelLabel) <= room ? snapshot.modelLabel
+						: snapshot.modelLabel.slice(snapshot.modelLabel.indexOf("/") + 1);
+					const size = Math.min(visibleWidth(label), room);
+					bar = cell(bar, inner - size) + theme.fg("muted", cell(label, size));
+				}
+				body.unshift(bar);
+			}
 			if (!framed) {
 				if (notice) {
 					body[0] = notice;
@@ -136,13 +190,14 @@ export function createPanel(snapshot: Snapshot, initial: Page, controls: Control
 				}
 				return body.map(line => cell(line, inner));
 			}
-			// Keep the tab bar in the same place when switching to a shorter list.
-			while (body.length < height - 3) body.push("");
-			const range = rows.length > pageHeight ? ` · ${start + 1}–${end}/${rows.length}` : "";
-			const model = snapshot.modelLabel && inner >= 40 ? ` · ${snapshot.modelLabel}` : "";
-			const help = inner >= 64 ? "←→ Tab switch   ↑↓ PgUp/PgDn scroll   c copy summary   Esc close"
-				: inner >= 34 ? "Tab switch · ↑↓ · c copy · q close" : "Tab ↑↓ c copy q quit";
-			return panel({ theme, width, body, title: `Context${range}${model}`, hint: notice || help });
+			const more = rows.length > pageHeight;
+			const range = more ? ` · ${start + 1}–${end}/${rows.length}` : "";
+			const hint = (key: string, text: string) => theme.fg("text", key) + theme.fg("dim", " " + text);
+			const help = inner >= 64
+				? hint(padding + "←→ Tab", "switch") + (more ? "   " + hint("↑↓ PgUp/PgDn", "scroll") : "") +
+					"   " + hint("c", "copy summary") + "   " + hint("Esc", "close")
+				: inner >= 34 ? "Tab switch · " + (more ? "↑↓ · " : "") + "c copy · q close" : "Tab ↑↓ c copy q quit";
+			return panel({ theme, width, body: body.map(line => padding + cell(line, inner)), title: "Context" + range, hint: notice || help });
 		},
 	};
 }

@@ -11,7 +11,12 @@ export interface Row {
 }
 
 const numbers = new Intl.NumberFormat("en-US");
-const amount = (n: number | null) => n === null ? "unknown" : numbers.format(n);
+export const amount = (n: number | null) => n === null ? "unknown" : numbers.format(n);
+
+export function share(fraction: number) {
+	return fraction > 0 && fraction < 0.001 ? "<0.1%" : (fraction * 100).toFixed(1) + "%";
+}
+
 const heading = (label: string): Row => ({ label, style: "heading" });
 const note = (label: string): Row => ({ label, style: "note" });
 

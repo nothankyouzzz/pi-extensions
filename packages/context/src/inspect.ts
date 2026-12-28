@@ -4,8 +4,7 @@ import {
 	convertToLlm, estimateTokens, SettingsManager,
 	type CompactionSettings, type ContextUsage, type ExtensionAPI, type ExtensionCommandContext,
 } from "@earendil-works/pi-coding-agent";
-import { stripTerminalSequences } from "@earendil-works/pi-tui";
-import { singleLine } from "@nothankyouzzz/pi-kit/ui";
+import { plainLine } from "@nothankyouzzz/pi-kit/extension";
 
 type Model = Pick<NonNullable<ExtensionCommandContext["model"]>, "provider" | "id" | "contextWindow">;
 type Context = Pick<ExtensionCommandContext, "getContextUsage" | "getSystemPrompt" | "getSystemPromptOptions" | "sessionManager"> & {
@@ -33,7 +32,7 @@ function budget(usage: ContextUsage | undefined, model: Model | undefined, setti
 }
 
 function displayName(name: string) {
-	return singleLine(stripTerminalSequences(name).replace(/[\p{Bidi_Control}\u2028\u2029]/gu, "")) || "(unnamed)";
+	return plainLine(name.replace(/[\p{Bidi_Control}\u2028\u2029]/gu, "")) || "(unnamed)";
 }
 
 function textTokens(content: string) {
