@@ -1,6 +1,6 @@
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { isWorker } from "@nothankyouzzz/pi-contracts";
-import { createBrowser, type DraftAction, type DraftBrowserComponent } from "./browser.ts";
+import { createBrowser, editorKeys, draftKeys, type DraftAction, type DraftBrowserComponent } from "./browser.ts";
 import { DraftStash, draftError, draftErrorMessage } from "./stash.ts";
 
 type AnyContext = ExtensionContext | ExtensionCommandContext;
@@ -98,7 +98,9 @@ export default function drafts(pi: ExtensionAPI) {
 		notify(ctx, `Draft stashed (${stash.size} stashed).`, "info");
 	}
 
-	pi.registerShortcut("alt+s", {
+	const editor = editorKeys.register(pi)();
+	const bindings = draftKeys.register(pi);
+	pi.registerShortcut(editor.stash.key, {
 		description: "Stash editor draft or restore the latest draft",
 		handler: saveOrRestore,
 	});
@@ -118,6 +120,7 @@ export default function drafts(pi: ExtensionAPI) {
 			try {
 				result = await ctx.ui.custom<DraftAction | undefined>((tui, theme, keys, done) => {
 					const component = createBrowser(stash, {
+						editor, bindings: bindings(),
 						theme, keys,
 						height: () => Math.max(1, tui.terminal.rows - 2),
 						redraw: () => tui.requestRender(),

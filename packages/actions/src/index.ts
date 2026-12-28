@@ -5,7 +5,7 @@ import type { KeybindingsManager, TUI } from "@earendil-works/pi-tui";
 import { isWorker } from "@nothankyouzzz/pi-contracts";
 import { offerSelection } from "@nothankyouzzz/pi-contracts/selection";
 import { askSideQuestion } from "@nothankyouzzz/pi-contracts/side";
-import { plainLine } from "@nothankyouzzz/pi-kit/extension";
+import { defineShortcuts, plainLine } from "@nothankyouzzz/pi-kit/extension";
 import { createSelectionPicker, type PickerComponent, type PickerControls } from "./picker.ts";
 import {
 	actionTitle, appendSelection, askPrompt, indexMessages, parseCommand, sanitize, selectionFromSource, selectionFromText,
@@ -270,7 +270,10 @@ export function createActions(pi: ExtensionAPI, deps: ActionsDeps = {}) {
 		},
 		handler: runCommand,
 	});
-	pi.registerShortcut("alt+x", {
+	const editor = defineShortcuts("actions", "Editor", {
+		actions: ["Alt+X", "Text actions", "Open /actions to quote, copy or ask about selected lines without sending."],
+	}).register(pi)();
+	pi.registerShortcut(editor.actions.key, {
 		description: "Actions for selected text: quote into draft, copy or ask in BTW",
 		handler: interactive,
 	});

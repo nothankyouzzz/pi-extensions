@@ -18,7 +18,7 @@ For persistent use, run `pi install ./packages/clipboard-images`, then `/reload`
 
 ## Review or remove staged images
 
-Press **Alt+I** in the main editor to open the staged-image review. It lists the image placeholders currently in the draft:
+Press **Alt+I** (customizable in `/prefs shortcuts`, then `/reload` when idle) in the main editor to open the staged-image review. It lists the image placeholders currently in the draft:
 
 - **Up/Down** (or `j`/`k`) selects an attachment; **Del** or **Backspace** removes it from the draft and from the pending send; **Esc**, **Enter** or `q` closes the review without changing the draft.
 - Removing an attachment deletes only its `[image #N]` placeholder occurrences. All other prose and spacing stay exactly as written.

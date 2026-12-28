@@ -18,7 +18,7 @@ For persistent use, run `pi install ./packages/drafts`, then `/reload` in existi
 - `Alt+S` with an empty editor restores the latest stashed draft.
 - Existing draft text is never overwritten by a restore in this flow.
 
-`Alt+S` has no default Pi keybinding conflict.
+`Alt+S` has no default Pi keybinding conflict. Use `/prefs shortcuts` to rebind the editor and draft-browser Alt shortcuts separately. Editor changes require an idle `/reload`.
 
 ## `/drafts`
 

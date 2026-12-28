@@ -9,6 +9,7 @@ import { inspectAttachment, matchesAttachment, type Attachment } from "./attachm
 export interface StagedEntry { marker: string; attachment: Attachment; }
 
 export interface ReviewControls {
+	inline?: boolean;
 	theme: Theme;
 	keys: Pick<KeybindingsManager, "matches">;
 	height(): number;
@@ -48,7 +49,7 @@ export function createReview(controls: ReviewControls): ImageReviewComponent {
 		const id = ++loadId;
 		preview = entry ? { marker: entry.marker, status: "loading" } : undefined;
 		if (!entry) return;
-		inspectAttachment(entry.attachment, getCapabilities().images !== null).then(
+		inspectAttachment(entry.attachment, controls.inline !== false && getCapabilities().images !== null).then(
 			info => apply(id, !info
 				? { marker: entry.marker, status: matchesAttachment(entry.attachment) ? "unsupported" : "changed" }
 				: { marker: entry.marker, status: "ready", mimeType: info.mimeType, data: info.data }),
@@ -125,7 +126,7 @@ export function createReview(controls: ReviewControls): ImageReviewComponent {
 				}
 				const current = matchesAttachment(entry.attachment);
 				const shown = preview?.marker === entry.marker ? preview : undefined;
-				const inline = getCapabilities().images !== null;
+				const inline = controls.inline !== false && getCapabilities().images !== null;
 				const [state, color]: readonly [string, "dim" | "success" | "warning"] = !current || shown?.status === "changed" ? ["File changed or removed. Paste it again.", "warning"]
 					: shown?.status === "unsupported" ? ["Unsupported image type.", "warning"]
 					: shown?.status === "ready" ? [`Ready · ${shown.mimeType ?? "image"}` + (inline && shown.data ? "" : " · no inline preview"), "success"]

@@ -75,7 +75,7 @@ Everything runs locally. No session files are opened, no model is called, no mes
 
 ## Shortcut and lifecycle notes
 
-`Alt+X` is not assigned by Pi's default keybindings and avoids other extensions' bindings: History uses `Alt+A`/`Alt+C`/`Alt+I` inside its browser, Drafts uses `Alt+S`, image paste uses `Ctrl+V`/`Alt+V`, and the editor uses `Alt+B`, `Alt+F`, `Alt+D`, `Alt+Y` and `Alt+Z`. The picker's `Space` and `a` keys are handled only while its overlay has focus. `Alt+X` fires from Pi's main editor; custom editor components may need to forward it.
+The editor shortcut is configurable via `/prefs shortcuts` and an idle `/reload`. The default `Alt+X` is not assigned by Pi's default keybindings and avoids other extensions' bindings: History uses `Alt+A`/`Alt+C`/`Alt+I` inside its browser, Drafts uses `Alt+S`, image paste uses `Ctrl+V`/`Alt+V`, and the editor uses `Alt+B`, `Alt+F`, `Alt+D`, `Alt+Y` and `Alt+Z`. The picker's `Space` and `a` keys are handled only while its overlay has focus. `Alt+X` fires from Pi's main editor; custom editor components may need to forward it.
 
 The extension skips registration when `isWorker()` is true. `session_start`, `session_tree` and `session_shutdown` close any open picker and invalidate a pending action before it can touch the draft.
 

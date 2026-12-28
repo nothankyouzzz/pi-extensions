@@ -3,8 +3,14 @@ import {
 	CURSOR_MARKER, Editor, Markdown, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi,
 	type TUI, type TuiMouseEvent,
 } from "@earendil-works/pi-tui";
-import { cell, pair, panel, plainLine, viewport } from "@nothankyouzzz/pi-kit/extension";
+import { cell, defineShortcuts, pair, panel, plainLine, viewport } from "@nothankyouzzz/pi-kit/extension";
 import { clean, type Reply, type Thread } from "./thread.ts";
+
+export const btwKeys = defineShortcuts("btw", "BTW", {
+	hide: ["Alt+M", "Hide chat", "Hide an idle chat and keep its draft. /btw resumes it; Esc discards it."],
+	copy: ["Alt+C", "Copy answer", "Copy the selected reply as Markdown."],
+	insert: ["Alt+I", "Insert answer", "Append to the main draft and close, without sending. Ctrl+Enter also works."],
+});
 
 export interface SavedChat {
 	turns: { question: string; reply: Reply }[];
@@ -14,6 +20,7 @@ export interface SavedChat {
 }
 
 interface Screen {
+	bindings?: typeof btwKeys.defaults;
 	draft?: string;
 	resume?: SavedChat;
 	hide?(view: SavedChat): void;
@@ -31,7 +38,7 @@ interface Exchange {
 }
 
 export function chat(thread: Thread, initial: string, screen: Screen) {
-	const { tui, theme, signal } = screen;
+	const { tui, theme, signal, bindings = btwKeys.defaults } = screen;
 	const muted = (text: string) => theme.fg("muted", text);
 	const accent = (text: string) => theme.fg("accent", text);
 	const rule = (text: string) => theme.fg("borderMuted", text);
@@ -137,7 +144,7 @@ export function chat(thread: Thread, initial: string, screen: Screen) {
 			if (!pending) return close();
 			discard();
 			notice = "Stopped · Your draft is ready to edit";
-		} else if (matchesKey(data, "alt+h")) {
+		} else if (matchesKey(data, bindings.hide.key)) {
 			if (pending) notice = "Stop the current reply before hiding";
 			else if (!screen.hide) notice = "Another chat is already hidden · /btw to resume it";
 			else {
@@ -157,9 +164,9 @@ export function chat(thread: Thread, initial: string, screen: Screen) {
 				selected = (selected + step + turns.length) % turns.length;
 				reveal = true;
 			}
-		} else if (matchesKey(data, "ctrl+enter") || matchesKey(data, "alt+i")) {
+		} else if (matchesKey(data, "ctrl+enter") || matchesKey(data, bindings.insert.key)) {
 			if (answer) return close(answer.text);
-		} else if (matchesKey(data, "alt+c")) {
+		} else if (matchesKey(data, bindings.copy.key)) {
 			if (answer) void copy(answer.text);
 		} else {
 			editor.handleInput(data);
@@ -212,16 +219,17 @@ export function chat(thread: Thread, initial: string, screen: Screen) {
 		const send = pending ? "Esc stop" : "Enter send";
 		const select = turns.length > 1 ? "Tab select" : "";
 		const actions = pending ? [send, "Type your next question while waiting"] :
-			turns.length ? [send, select, "Alt+C copy", "Ctrl+Enter to draft", "Esc close"] :
+			turns.length ? [send, select, bindings.copy.label + " copy", bindings.insert.label + " insert", "Esc close"] :
 				[send, "Shift+Enter newline", "Esc close"];
 		if (total > page) actions.splice(1, 0, "PgUp/Dn scroll");
-		if (!pending && screen.hide && visibleWidth(actions.join("   ")) + 13 <= width) actions.splice(-1, 0, "Alt+H hide");
+		const hide = bindings.hide.label + " hide";
+		if (!pending && screen.hide) actions.splice(-1, 0, hide);
 		const text = actions.filter(Boolean).join("   ");
 		if (visibleWidth(text) <= width) return text;
 		if (pending) return "Esc stop";
+		if (screen.hide && width >= 32) return `Enter send · ${hide} · Esc`;
 		if (!turns.length) return "Enter send · Esc close";
-		return width >= 53 ? "Enter send  Tab select  Alt+C copy  Alt+I insert  Esc" :
-			width >= 33 ? "Tab · Alt+C copy · Alt+I insert" : "Enter · Alt+I · Esc";
+		return width >= 33 ? `Tab · ${bindings.copy.label} copy · ${bindings.insert.label} insert` : `Enter · ${bindings.insert.label} · Esc`;
 	}
 
 	function heading(width: number, end: number) {

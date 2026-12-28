@@ -1,7 +1,7 @@
 import { copyToClipboard, type ExtensionAPI, type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { offerSideEditor } from "@nothankyouzzz/pi-contracts/side";
 import { plainLine } from "@nothankyouzzz/pi-kit/extension";
-import { chat, type SavedChat } from "./chat.ts";
+import { btwKeys, chat, type SavedChat } from "./chat.ts";
 import { createThread, type Thread } from "./thread.ts";
 
 function output(ctx: ExtensionCommandContext, text: string, level: "info" | "warning" | "error") {
@@ -11,6 +11,7 @@ function output(ctx: ExtensionCommandContext, text: string, level: "info" | "war
 }
 
 export default function btw(pi: ExtensionAPI) {
+	const bindings = btwKeys.register(pi);
 	let active: AbortController | undefined;
 	let saved: { thread: Thread; view: SavedChat } | undefined;
 	let withdraw: (() => void) | undefined;
@@ -61,7 +62,7 @@ export default function btw(pi: ExtensionAPI) {
 			}
 			const insert = await ctx.ui.custom<string | undefined>((tui, theme, _keys, done) =>
 				chat(thread, question, {
-					tui, theme, copy: copyToClipboard, done, signal, draft, resume: resume?.view,
+					tui, theme, bindings: bindings(), copy: copyToClipboard, done, signal, draft, resume: resume?.view,
 					hide: saved ? undefined : view => { saved = { thread, view }; },
 				}), { overlay: true, overlayOptions: { anchor: "center", width: 96, margin: 1 } });
 			if (insert && !signal.aborted) {

@@ -1,4 +1,5 @@
 import { CustomEditor, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { choices, defineShortcuts, offerSettings, onOff } from "@nothankyouzzz/pi-kit/extension";
 import { clipboardImage, readAttachment, type Attachment } from "./attachments.ts";
 import { createReview, type ImageReviewComponent, type StagedEntry } from "./review.ts";
 
@@ -15,6 +16,13 @@ function renderClipboardMessage(markdown: string) {
 }
 
 export default function clipboardImages(pi: ExtensionAPI) {
+	const editor = defineShortcuts("clipboard-images", "Editor", {
+		review: ["Alt+I", "Review images", "Preview or remove staged clipboard images without sending the draft."],
+	}).register(pi)();
+	const prefs = choices("clipboard-images", { inline: onOff });
+	offerSettings(pi, { id: "clipboard-images", category: "ui", items: () => [
+		prefs.item("inline", "Attachment previews", `Render inline images in the ${editor.review.label} review when supported. Does not change sending or removal.`),
+	] });
 	pi.registerMarkdownTransformer(renderClipboardMessage, { messageTypes: ["user"] });
 
 	const files = new Map<string, Attachment>();
@@ -85,7 +93,7 @@ export default function clipboardImages(pi: ExtensionAPI) {
 		return true;
 	}
 
-	pi.registerShortcut("alt+i", {
+	pi.registerShortcut(editor.review.key, {
 		description: "Review or remove staged clipboard images",
 		async handler(ctx) {
 			if (ctx.mode !== "tui" || !ctx.hasUI || active) return;
@@ -101,6 +109,7 @@ export default function clipboardImages(pi: ExtensionAPI) {
 			try {
 				await ctx.ui.custom<void>((tui, theme, keys, done) => {
 					const component = createReview({
+						inline: prefs.get("inline") === "On",
 						theme, keys,
 						height: () => Math.max(1, tui.terminal.rows - 2),
 						redraw: () => tui.requestRender(),

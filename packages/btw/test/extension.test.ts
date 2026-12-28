@@ -101,12 +101,25 @@ test("a fresh window bypasses an unavailable checkpoint; shutdown closes without
 	assert.deepEqual(h.drafts, []);
 });
 
+test("an empty idle chat advertises Alt+M and no longer claims Alt+H", async () => {
+	const h = harness();
+	const opened = h.run("");
+	assert.match(h.draw(), /Alt\+M hide/);
+	h.key("\x1bh");
+	await flush();
+	assert.equal(h.notices.length, 0);
+	h.key("\x1bm");
+	await opened;
+	assert.match(h.notices[0], /BTW hidden/);
+	assert.equal(h.calls.length, 0);
+});
+
 test("hide and resume preserve side turns and the draft without a request, never across branches", async () => {
 	const h = harness();
 	const opened = h.run("why?");
 	await flush();
 	h.key("\x1b[200~next draft\x1b[201~");
-	h.key("\x1bh");
+	h.key("\x1bm");
 	await opened;
 	const second = h.run("");
 	assert.match(h.draw(), /A reply/);
@@ -115,7 +128,7 @@ test("hide and resume preserve side turns and the draft without a request, never
 	h.key("\r");
 	await flush();
 	assert.match(h.calls[1], /why\?.*reply.*next draft/);
-	h.key("\x1bh");
+	h.key("\x1b[109;3u");
 	await second;
 	h.tree();
 	const third = h.run("");
@@ -128,7 +141,7 @@ test("session start clears a hidden chat instead of resuming it", async () => {
 	const h = harness();
 	const opened = h.run("why?");
 	await flush();
-	h.key("\x1bh");
+	h.key("\x1bm");
 	await opened;
 	h.start();
 	const fresh = h.run("");

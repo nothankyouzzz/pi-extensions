@@ -3,11 +3,21 @@ import {
 	matchesKey, stripTerminalSequences, truncateToWidth, visibleWidth, wrapTextWithAnsi,
 	type Component, type KeybindingsManager, type TuiMouseEvent,
 } from "@earendil-works/pi-tui";
-import { cell, navStep, navigation, panel, quitPanel, viewport } from "@nothankyouzzz/pi-kit/extension";
+import { cell, defineShortcuts, navStep, navigation, panel, quitPanel, viewport } from "@nothankyouzzz/pi-kit/extension";
 import type { Draft, DraftStash } from "./stash.ts";
 
 export interface DraftAction { action: "switch" | "insert"; id: string; }
+export const editorKeys = defineShortcuts("stash", "Editor", {
+	stash: ["Alt+S", "Stash or restore", "Stash the editor draft. In an empty editor restore the latest draft. /drafts lists them."],
+});
+export const draftKeys = defineShortcuts("drafts", "Drafts", {
+	insert: ["Alt+I", "Insert draft", "Append to the editor without consuming the draft. Ctrl+Enter also works."],
+	remove: ["Alt+D", "Remove draft", "Remove the selected draft from the stash. Delete also works."],
+});
+
 export interface DraftBrowserControls {
+	editor?: typeof editorKeys.defaults;
+	bindings?: typeof draftKeys.defaults;
 	theme: Theme;
 	keys: Pick<KeybindingsManager, "matches">;
 	height(): number;
@@ -25,7 +35,7 @@ const safe = (text: string) => stripTerminalSequences(text)
 const snippet = (text: string) => safe(text).replace(/\s+/g, " ").trim();
 
 export function createBrowser(stash: DraftStash, controls: DraftBrowserControls): DraftBrowserComponent {
-	const { theme, keys } = controls;
+	const { theme, keys, bindings = draftKeys.defaults, editor = editorKeys.defaults } = controls;
 	let selected = 0, expanded = false, previewOffset = 0, previewPage = 1, listPage = 1, innerWidth = 80;
 	let notice = "", closed = false, framed = false;
 	let cache: { id: string; width: number; lines: string[] } | undefined;
@@ -103,17 +113,17 @@ export function createBrowser(stash: DraftStash, controls: DraftBrowserControls)
 	}
 
 	const HINTS = {
-		preview: [[76, "↑↓ PgUp/PgDn scroll · Space list · Enter switch · Alt+I insert · Del remove · Esc back"],
-			[42, "↑↓ scroll · Space list · Enter switch · Alt+I insert · Del · Esc"],
-			[22, "↑↓ Space Enter Alt+I Del Esc"], [0, "Space Enter Esc"]],
-		list: [[72, "↑↓ select · Space preview · Enter switch · Alt+I insert · Del remove · Esc close"],
-			[44, "↑↓ select · Space preview · Enter switch · Alt+I insert · Del · Esc"],
-			[24, "↑↓ Space Enter Alt+I Del Esc"], [0, "↑↓ Enter Esc"]],
+		preview: [[76, `↑↓ PgUp/PgDn scroll · Space list · Enter switch · ${bindings.insert.label} insert · Del remove · Esc back`],
+			[42, `↑↓ scroll · Space list · Enter switch · ${bindings.insert.label} insert · Del · Esc`],
+			[22, `↑↓ Space Enter ${bindings.insert.label} Del Esc`], [0, "Space Enter Esc"]],
+		list: [[72, `↑↓ select · Space preview · Enter switch · ${bindings.insert.label} insert · Del remove · Esc close`],
+			[44, `↑↓ select · Space preview · Enter switch · ${bindings.insert.label} insert · Del · Esc`],
+			[24, `↑↓ Space Enter ${bindings.insert.label} Del Esc`], [0, "↑↓ Enter Esc"]],
 	} as const;
 
 	function hint(width: number) {
 		if (notice) return notice;
-		if (!count()) return width >= 34 ? "Alt+S stashes editor draft · Esc close" : "Esc close";
+		if (!count()) return width >= 34 ? `${editor.stash.label} stashes editor draft · Esc close` : "Esc close";
 		return (expanded ? HINTS.preview : HINTS.list).find(([min]) => width >= min)![1];
 	}
 
@@ -124,7 +134,7 @@ export function createBrowser(stash: DraftStash, controls: DraftBrowserControls)
 		hit = undefined;
 		if (capacity < 1) return rows;
 		if (!drafts.length) {
-			rows.push(theme.fg("muted", cell("No drafts on this branch. Press Alt+S in the editor to stash one.", width)));
+			rows.push(theme.fg("muted", cell(`No drafts on this branch. Press ${editor.stash.label} in the editor to stash one.`, width)));
 			if (capacity >= 2) rows.push(theme.fg("dim", cell("Esc closes.", width)));
 			return rows;
 		}
@@ -182,8 +192,8 @@ export function createBrowser(stash: DraftStash, controls: DraftBrowserControls)
 			const draft = drafts[selected];
 			if (!draft) return;
 			if (keys.matches(data, "tui.select.confirm")) return finish({ action: "switch", id: draft.id });
-			if (matchesKey(data, "alt+i") || matchesKey(data, "ctrl+enter")) return finish({ action: "insert", id: draft.id });
-			if (matchesKey(data, "delete") || matchesKey(data, "alt+d")) return remove();
+			if (matchesKey(data, bindings.insert.key) || matchesKey(data, "ctrl+enter")) return finish({ action: "insert", id: draft.id });
+			if (matchesKey(data, "delete") || matchesKey(data, bindings.remove.key)) return remove();
 			if (matchesKey(data, "home")) return expanded ? scroll(-Infinity) : move(-drafts.length);
 			if (matchesKey(data, "end")) return expanded ? scroll(Infinity) : move(drafts.length);
 			const nav = navigation(data, keys);
