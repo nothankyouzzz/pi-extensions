@@ -21,6 +21,9 @@
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*"
   },
+  "dependencies": {
+    "@nothankyouzzz/pi-contracts": "workspace:^"
+  },
   "publishConfig": {
     "access": "public"
   },

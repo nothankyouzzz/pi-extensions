@@ -1,4 +1,4 @@
-import type { Snapshot } from "./inspect.ts";
+import type { Snapshot, Source } from "./inspect.ts";
 
 export const pages = ["Overview", "Messages", "Tools", "Heaviest"] as const;
 export type Page = typeof pages[number];
@@ -8,6 +8,7 @@ export interface Row {
 	value?: string;
 	fraction?: number;
 	style?: "heading" | "note" | "warning";
+	source?: Source;
 }
 
 const numbers = new Intl.NumberFormat("en-US");
@@ -94,7 +95,8 @@ export function report(snapshot: Snapshot, page: Page): Row[] {
 		case "Heaviest": return [
 			heading("Largest items · estimated tokens"),
 			note("# = message position in active context, excluding system records."),
-			...snapshot.heaviest.map(item => metric(item.label, item.tokens, snapshot.estimate)),
+			note("Enter opens a visible message in History; estimates, tools and other items are unavailable."),
+			...snapshot.heaviest.map(item => ({ ...metric(item.label, item.tokens, snapshot.estimate), source: item.source })),
 		];
 	}
 }

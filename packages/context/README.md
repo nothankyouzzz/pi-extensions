@@ -11,12 +11,18 @@ After building the [workspace](../../README.md), run `pi -e ./packages/context` 
 | `/context` | Window, remaining space, automatic compaction threshold and estimated contributions |
 | `/context messages` | Messages by role, plus the tool calls, images and reasoning blocks already included in those totals |
 | `/context tools` | Active declarations by size, then tool results grouped by name, including results from tools that are no longer active |
-| `/context heaviest` | Individual messages, definitions and the system prompt ranked together. `#1` means the first non-system message in the current projection, not the first message ever recorded. |
+| `/context heaviest` | Individual messages, definitions and the system prompt ranked together. `#1` means the first non-system message in the current projection, not the first message ever recorded. Select a row and press **Enter** to open its visible source in History. |
 | `/context text` | Plain aggregate summary without an overlay |
 
-Use **Tab / Shift+Tab**, **← / →** or **1–4** to switch tabs. Scroll with **↑ / ↓**, **j / k**, **Page Up / Down** or **Home / End**. Pi's selection keybindings also work. In fullscreen mode you can click a tab or use the wheel. **Esc**, **q** or **Enter** closes the panel. Reopen it for a fresh snapshot.
+Use **Tab / Shift+Tab**, **← / →** or **1–4** to switch tabs. On Overview, Messages and Tools scroll with **↑ / ↓**, **j / k**, **Page Up / Down** or **Home / End**. On Heaviest, **↑ / ↓**, **j / k**, the page keys and the wheel move the item cursor, and **Home / End** jump to the first or last item. Pi's selection keybindings also work. In fullscreen mode you can click a tab. **Esc** or **q** closes the panel on every tab; **Enter** closes it on other tabs and opens the selected source in History on Heaviest. Reopen it for a fresh snapshot.
 
 **c** asks Pi to copy the aggregate summary, regardless of tab. It includes fixed labels and numbers only: no prompt, messages, reasoning, tool names or arguments, paths, credentials or session identifiers. Nothing is copied automatically. The Tools and Heaviest views show tool names but never content previews. In RPC mode the command sends a notification; print mode uses stdout and JSON mode uses stderr. Use `/context text` to share a report without tool names.
+
+### Opening a source in History
+
+On the Heaviest tab, the selected row shows whether it has a source. Context maps each message row to the exact active-branch `SessionEntry` id provided by Pi's public `buildSessionProjection()` source entries; it never guesses by row index, label or text. Duplicate message texts therefore keep distinct ids, and a context-edited projection still points to its original message entry. Pressing **Enter** closes Context first, then asks the optional History extension to open that exact id. If History is not installed or enabled, Context reports that it is not available and nothing opens.
+
+Only rows whose raw session entry is a message with visible user or assistant text can open History. System prompt and tool definition rows are live estimates; tool results, shell or extension messages, compaction and branch summaries, and messages without visible text explicitly show `Unavailable · <reason>` when selected and when Enter is pressed, instead of opening a nearby entry. If a context edit adds text to an entry that History does not index, it is still unavailable; if it edits a visible message, History shows the original raw entry. Opening a source never adds a session entry, and Context never displays message content or entry ids in the panel or copied summary.
 
 ## Reading the numbers
 

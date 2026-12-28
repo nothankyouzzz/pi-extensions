@@ -1,4 +1,5 @@
 import { copyToClipboard, type ExtensionAPI, type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import { openHistory } from "@nothankyouzzz/pi-contracts/history";
 import { inspect } from "./inspect.ts";
 import { createPanel, panelHeight } from "./panel.ts";
 import { pages, textReport } from "./report.ts";
@@ -30,6 +31,8 @@ export default function context(pi: ExtensionAPI) {
 				rows = () => tui.terminal.rows;
 				return createPanel(snapshot, page, {
 					theme, keys, close: done, copy: copyToClipboard,
+					openSource: entryId => openHistory(pi, ctx, entryId),
+					notify: (message, level = "info") => ctx.ui.notify(message, level),
 					height: () => Math.max(1, rows() - 2),
 					redraw: () => tui.requestRender(),
 				});

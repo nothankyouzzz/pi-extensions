@@ -53,7 +53,8 @@ type Source = ReturnType<typeof inspect>;
 export function checkSource(ctx: ExtensionCommandContext, source: Source) {
 	if (!ctx.isIdle() || ctx.hasPendingMessages()) throw new Error("Wait for the current turn and queued messages to finish.");
 	const session = ctx.sessionManager;
-	if (session.getSessionFile() !== source.file || session.getLeafId() !== source.leaf ||
+	if (session.getSessionFile() !== source.file || session.getCwd() !== source.cwd || ctx.cwd !== source.cwd ||
+		session.getLeafId() !== source.leaf ||
 		session.getEntries().length !== source.entries.length || !unchanged(source.file, source.original)) {
 		throw new Error("The session changed during /cd. Retry from the current branch.");
 	}

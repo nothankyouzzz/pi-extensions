@@ -213,13 +213,43 @@ importers:
 
   packages/context:
     dependencies:
+      '@nothankyouzzz/pi-contracts':
+        specifier: workspace:^
+        version: link:../contracts
       '@nothankyouzzz/pi-kit':
         specifier: workspace:^
         version: link:../kit
 
   packages/contracts: {}
 
+  packages/drafts:
+    dependencies:
+      '@nothankyouzzz/pi-contracts':
+        specifier: workspace:^
+        version: link:../contracts
+      '@nothankyouzzz/pi-kit':
+        specifier: workspace:^
+        version: link:../kit
+
+  packages/history:
+    dependencies:
+      '@nothankyouzzz/pi-contracts':
+        specifier: workspace:^
+        version: link:../contracts
+      '@nothankyouzzz/pi-kit':
+        specifier: workspace:^
+        version: link:../kit
+
   packages/kit: {}
+
+  packages/memory:
+    dependencies:
+      '@nothankyouzzz/pi-contracts':
+        specifier: workspace:^
+        version: link:../contracts
+      '@nothankyouzzz/pi-kit':
+        specifier: workspace:^
+        version: link:../kit
 
   packages/metrics:
     dependencies:
@@ -239,7 +269,11 @@ importers:
         specifier: workspace:^
         version: link:../kit
 
-  packages/session-cwd: {}
+  packages/session-cwd:
+    dependencies:
+      '@nothankyouzzz/pi-contracts':
+        specifier: workspace:^
+        version: link:../contracts
 
   packages/statusline:
     dependencies:

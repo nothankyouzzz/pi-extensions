@@ -15,12 +15,30 @@ From the [workspace root](../../README.md), run `pi install ./packages/session-c
 /cd -
 ```
 
-Tab completes directories. Paths are relative to the **active session**, not the shell that launched Pi. Use `/cd` alone for a prompt or `/cd -` for the previous directory on this branch. The target must already exist. Esc cancels the selection.
+Tab completes directories and bookmark names after `--to` or `--unpin`. Paths are relative to the **active session**, not the shell that launched Pi. Use `/cd` alone for a prompt or `/cd -` for the previous directory on this branch. The target must already exist. Esc cancels the selection.
+
+### Working directory bookmarks
+
+Save frequently used directories explicitly and reuse them with the same validation, project-trust flow and Move/Fork confirmation as `/cd`:
+
+```text
+/cd --pin work
+/cd --pin docs ~/src/docs
+/cd --pins
+/cd --to work
+/cd --unpin work
+```
+
+- `--pin <name> [path]` stores the canonical directory, or the current session directory when `path` is omitted. Reusing a name replaces its directory.
+- `--pins` lists saved bookmarks and their paths. `--unpin <name>` removes one.
+- `--to <name>` resolves the saved directory and runs the normal `/cd` flow, including confirmation and the session’s Move/Fork rules.
+
+Bookmarks are stored only by explicit `--pin`/`--unpin` commands in `session-cwd.json` under Pi’s agent directory (normally `~/.pi/agent`). Normal `/cd`, history and `/cd -` never save paths automatically. Names are 1–64 non-whitespace printable characters; stored paths must be absolute. Invalid or malformed bookmark files are reported and left unchanged.
 
 - **Move** keeps the ID, creation time, original parent and history. After Pi activates the destination, the original session file becomes a backup ending in `.jsonl.moved`, no longer listed by `/resume`.
 - **Fork** gives the destination a new ID and leaves the original in place. The source file is recorded as its parent if one exists. Files opened outside Pi-managed storage can only be forked.
 
-Both transfer the **whole conversation tree**, including other branches, labels, messages, file contents in past tool outputs and native compaction entries. A hidden custom entry anchors the chosen branch and remembers the previous directory. No project files are moved, historical paths are not rewritten, and the extension makes no model requests.
+Both transfer the **whole conversation tree**, including other branches, labels, messages, file contents in past tool outputs and native compaction entries. A hidden custom entry anchors the chosen branch and remembers the previous directory. No project files are moved, historical paths are not rewritten, and the extension makes no model requests. If the session, branch or working directory changes while a path prompt or Move/Fork confirmation is pending, `/cd` refuses to switch and leaves no staged file.
 
 ## What changes
 
