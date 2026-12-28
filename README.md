@@ -11,7 +11,7 @@ Install just the [Pi](https://pi.dev) extensions you need. Start with [a local c
 | Package | What you get |
 | --- | --- |
 | [pi-history](packages/history) | Quote branch messages with `/history`, search saved sessions with `/recall`, catch up with `/recap`, or organize `/sessions`. |
-| [pi-context](packages/context) | Inspect remaining context, estimated category sizes, tool definitions and large inputs with `/context`. |
+| [pi-context](packages/context) | Inspect space with `/context`, review a branch handoff with `/checkpoint`, and request confirmed idle compaction. |
 | [pi-memory](packages/memory) | Review project or global notes in `/memory`. Insert only the notes you choose. |
 | [pi-session-cwd](packages/session-cwd) | Move or fork the full conversation into another working directory with `/cd`. |
 | [pi-drafts](packages/drafts) | Stash text with Alt+S and inspect or restore it in `/drafts`. |
@@ -26,9 +26,9 @@ Install just the [Pi](https://pi.dev) extensions you need. Start with [a local c
 | [pi-ask-question](packages/ask-question) | Let the model collect single, multiple and free-text answers with `ask_question`. Press **p** to preview a long option. |
 | [pi-plan](packages/plan) | Review a plan before leaving read-only mode with `/plan`. |
 | [pi-goal](packages/goal) | Track evidence for a goal and optionally approve bounded follow-ups. |
-| [pi-tasks](packages/tasks) | Keep a branch-local checklist with dependencies, owners and scoped worker claims. |
+| [pi-tasks](packages/tasks) | Track dependencies, owners and worker claims. Finished batches move to `/tasks archived`. |
 | [pi-subagent](packages/subagent) | Delegate to warm conversations, send follow-ups and inspect the tree with `/subagents`. |
-| [pi-swarm](packages/swarm) | Run named workers on a shared board with channels, mentions and a live `/swarm` view. |
+| [pi-swarm](packages/swarm) | Get short worker updates and fetch the retained report by board ID. Inspect the team in `/swarm`. |
 | [pi-jobs](packages/jobs) | Confirm, monitor and stop bounded local background commands with `/jobs`, or schedule a finite batch with `/loop`. |
 | [pi-activity](packages/activity) | Monitor work in one live `/activity` panel, inspect an item or notice when it needs attention. |
 
@@ -45,6 +45,7 @@ Install just the [Pi](https://pi.dev) extensions you need. Start with [a local c
 | Package | What you get |
 | --- | --- |
 | [pi-openai](packages/openai) | Keep your Pi login and model IDs. See Codex quota, choose a speed tier and use native compaction on supported routes. |
+| [pi-settings](packages/settings) | Search extension preferences with `/prefs`, choose a category, change a setting or reset one value. Pi’s `/settings` remains separate. |
 | [pi-statusline](packages/statusline) | Preview a one- or two-line footer, arrange components and save the layout from `/statusline`. |
 | [pi-metrics](packages/metrics) | Measure latency and throughput locally. Use `/metrics` or `/perf` for comparisons and `/insights` for usage, latency and failures. |
 | [pi-doctor](packages/doctor) | Warn about missing registrations after `/reload`. Use `/doctor` to distinguish a missing tool from an inactive one. |
@@ -76,6 +77,10 @@ Each package link above points to its directory. For example, [pi-ask-question](
 
 For persistent installation, use `pi install ./packages/<directory>` (for example `pi install ./packages/session-cwd`), then run `/reload` in an existing session. Pi loads local packages from this checkout. Keep it in place while they are installed. Don't load two extensions that replace the same provider, editor or footer.
 
+**Preferences:** `/prefs context`, `/prefs workers`, `/prefs notifications`, `/prefs ui` and `/prefs shortcuts` list settings provided by installed packages. Type to filter, Enter to edit, Ctrl+R to restore one default. Temporary tool grants and one-shot approvals are not profile defaults.
+
+**Shortcuts:** Open `/prefs shortcuts` to search by key or action, rebind extension shortcuts and check conflicts. Pi’s `/hotkeys` remains available. In a BTW window, **Alt+M** hides the conversation and draft; `/btw` resumes them. Esc discards an idle chat.
+
 **Worker model:** [Set a shared default](packages/workers#default-model) in `workers.json` for both delegation plugins, independently of your main model.
 
 **Before delegating:** `pi` must be on PATH. Only start workers in projects you trust. They use your system permissions and may make billable requests. A worktree separates edits, not permissions. Close active tasks before reloading or switching sessions. See each package's README for tools and limits.
@@ -89,8 +94,9 @@ For persistent installation, use `pi install ./packages/<directory>` (for exampl
 - **Recall without retyping:** `/history <phrase>` searches the active branch. Use Alt+I for a quote or Alt+A to prefill a question in BTW. The model can use `context_search`, `context_read` and `context_stats`. Only explicitly selected `context_ids` go to a new worker when using selective handoff instead of a fork.
 - **Coordinate a checklist:** `/tasks add Test reload` creates a pending task; the same checklist is available to the model. `share_tasks` on a Swarm launch grants access only to the named IDs. `/activity` shows their progress alongside workers, jobs and the current run.
 - **Review a change:** `/diff` reads the Git working tree. Press `?` on a patch to draft a side question. To track individual edits, run `/rewind on` **before** editing, then `/diff last` or `/diff session`. Bash changes are not checkpoints.
+- **Keep a handoff:** `context_usage` reports the window and the earlier auto-compaction threshold. On large runs the model can save a brief `context_checkpoint`. Review it with `/checkpoint`; `/checkpoint clear` retires it, not previous entries. A model request for early compaction requires confirmation. `/context auto on` separately authorizes one early attempt at critical usage. Use `/prefs context` for a session or persistent policy. Neither changes Pi's built-in settings.
 - **Follow a source:** select a visible message in `/context heaviest` and press Enter. Press **s** in that preview or an open `/diff` patch for line actions when pi-actions is installed.
-- **Recall without extra model calls:** `/recall <text>` checks this project's saved sessions. `--all` requires confirmation. Agent search is disabled unless you start Pi with `--history-search-agent`. Enable resume hints with `--recap-on-return` or private Windows/WSL alerts with `/activity desktop on` (`--activity-desktop` for one launch).
+- **Recall without extra model calls:** `/recall <text>` checks this project's saved sessions. `--all` requires confirmation. Agent search requires `--history-search-agent` or confirmation in `/prefs history`. Enable resume hints with `--recap-on-return` or private Windows/WSL alerts with `/activity desktop on` (`--activity-desktop` for one launch).
 - **Run a bounded check:** `/loop every 30s 3 pnpm test` asks before scheduling at most three local jobs. `/loop cancel` prevents new runs, not an already running job. No model is scheduled. Commands may still incur external costs.
 - **Verify the right checkout:** after setting a goal, use `/goal check pnpm test` to approve a run. `/goal status` rechecks its workspace fingerprint. For a one-time notice on a running job, use `/jobs watch j1 failure`.
 - **Keep control:** `/plan` limits model tools for planning. `/goal` tracks evidence without starting a request; `--continue` requires confirmation for up to two extra continuations. Neither is an OS sandbox or permission to deploy.

@@ -9,6 +9,9 @@
     "url": "git+https://github.com/nothankyouzzz/pi-extensions.git",
     "directory": "packages/kit"
   },
+  "dependencies": {
+    "@nothankyouzzz/pi-contracts": "workspace:^"
+  },
   "peerDependencies": {
     "@earendil-works/pi-ai": "*",
     "@earendil-works/pi-coding-agent": "*",

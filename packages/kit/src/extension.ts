@@ -4,5 +4,7 @@ export * from "./format.ts";
 export * from "./ui.ts";
 export * from "./message.ts";
 export * from "./session.ts";
-export { showError, type ErrorDialogOptions } from "./errors.ts";
+export * from "./settings.ts";
+export * from "./shortcuts.ts";
+export { redactedLine, showError, type ErrorDialogOptions } from "./errors.ts";
 export * from "./usage.ts";

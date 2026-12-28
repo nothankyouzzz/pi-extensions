@@ -291,7 +291,11 @@ importers:
         specifier: workspace:^
         version: link:../kit
 
-  packages/kit: {}
+  packages/kit:
+    dependencies:
+      '@nothankyouzzz/pi-contracts':
+        specifier: workspace:^
+        version: link:../contracts
 
   packages/memory:
     dependencies:
@@ -352,6 +356,15 @@ importers:
       '@nothankyouzzz/pi-contracts':
         specifier: workspace:^
         version: link:../contracts
+
+  packages/settings:
+    dependencies:
+      '@nothankyouzzz/pi-contracts':
+        specifier: workspace:^
+        version: link:../contracts
+      '@nothankyouzzz/pi-kit':
+        specifier: workspace:^
+        version: link:../kit
 
   packages/statusline:
     dependencies:

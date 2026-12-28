@@ -55,6 +55,11 @@ function safeText(text: string, multiline: boolean): string {
 	return redact(cleaned);
 }
 
+/** Bound and validate the source separately. This is not a general secret detector. */
+export function redactedLine(text: string): string {
+	return safeText(text, false);
+}
+
 function describe(error: unknown, depth = 0): string {
 	if (depth > 3) return "[cause chain truncated]";
 	if (typeof error === "string") return error;

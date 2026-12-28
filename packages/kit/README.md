@@ -9,6 +9,8 @@ Building blocks for Pi extensions, not another extension. No required setup, ser
 
 Inside Pi, import UI, message and command helpers from the stable TypeScript entry `@nothankyouzzz/pi-kit/extension`. Its relative imports are refreshed by Pi. Do not rely on newly introduced package export paths in an extension entry graph: a long-running process can retain the previous `package.json` export map across `/reload`, preventing the whole extension from registering. The focused `/extension/*` aliases remain available to existing consumers. Pure number formatting and usage helpers can use the established compiled paths above.
 
+`redactedLine(text)` from `/extension` produces a single display line with terminal controls and common credential patterns filtered. Bound the text first. It cannot guarantee that arbitrary inputs contain no secrets.
+
 Use `quitPanel(data)` for **q** or Ctrl+C only outside text fields. Let Esc back out of nested previews first. Use `sessionGuard(pi, close)` to capture a stable scope around asynchronous UI; recheck `current()` and `signal?.aborted` before showing results or changing state.
 
 ```ts
