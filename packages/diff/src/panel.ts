@@ -14,6 +14,7 @@ export interface DraftRequest {
 }
 
 export interface DiffPanelControls {
+	showDetails?: boolean;
 	canSelect?: boolean;
 	theme: Theme;
 	keys: Pick<KeybindingsManager, "matches">;
@@ -128,7 +129,7 @@ export function createDiffPanel(
 	let patchOffset = 0;
 	let hunkCursor = -1;
 	let pendingDraft = false;
-	let detailsOpen = false;
+	let detailsOpen = controls.showDetails ?? false;
 	let notice = "";
 	let listPage = 1;
 	let patchPage = 1;
@@ -170,7 +171,7 @@ export function createDiffPanel(
 		patchOffset = 0;
 		hunkCursor = -1;
 		pendingDraft = false;
-		detailsOpen = false;
+		detailsOpen = controls.showDetails ?? false;
 		notice = "";
 		hitFiles = new Map();
 	}

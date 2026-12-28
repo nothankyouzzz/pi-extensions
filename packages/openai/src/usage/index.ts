@@ -1,10 +1,15 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { choices, offerSettings, offOn } from "@nothankyouzzz/pi-kit/extension";
 import { isWorker, statusPublisher } from "@nothankyouzzz/pi-contracts";
 import { route, type Target } from "../routes.ts";
 import { duration, remaining, showUsage } from "./panel.ts";
 import { expires, quotaStore } from "./store.ts";
 
 export function registerUsage(pi: ExtensionAPI) {
+	const prefs = choices("usage", { trends: offOn });
+	offerSettings(pi, { id: "usage", category: "ui", items: () => [
+		prefs.item("trends", "Quota trends", "Show local comparisons when opening /usage. Press t to toggle in the viewer."),
+	] });
 	const publish = statusPublisher("usage");
 	const store = quotaStore(render);
 	let active: ExtensionContext | undefined;
@@ -48,7 +53,7 @@ export function registerUsage(pi: ExtensionAPI) {
 	});
 	pi.registerCommand("usage", {
 		description: "Show account limits and session usage",
-		handler: (_, ctx) => showUsage(ctx, store),
+		handler: (_, ctx) => showUsage(ctx, store, prefs.get("trends") === "On"),
 	});
 
 	return {

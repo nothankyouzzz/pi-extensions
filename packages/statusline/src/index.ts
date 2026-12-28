@@ -1,8 +1,8 @@
 import { join } from "node:path";
-import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { isWorker } from "@nothankyouzzz/pi-contracts";
 import { readPreferencesFile, writePreferencesFile } from "@nothankyouzzz/pi-contracts/preferences";
-import { showError } from "@nothankyouzzz/pi-kit/extension";
+import { offerSettings, toggle, showError } from "@nothankyouzzz/pi-kit/extension";
 import { editLayout } from "./editor.ts";
 import { defaults, LAYOUT_NAME, parseSettings, presets, type Settings } from "./layout.ts";
 import { render } from "./render.ts";
@@ -19,6 +19,7 @@ export default function statusline(pi: ExtensionAPI) {
 		try { return Object.keys(load().layouts).sort(); } catch { return []; }
 	};
 	let settings = defaults();
+	let epoch = 0;
 	let footer: { snapshot: ReturnType<typeof makeSource>; refresh: () => void } | undefined;
 
 	function install(ctx: ExtensionContext) {
@@ -46,22 +47,38 @@ export default function statusline(pi: ExtensionAPI) {
 	}
 
 	pi.on("session_start", (_, ctx) => {
+		epoch++;
 		if (ctx.mode !== "tui" || isWorker()) return;
 		try { settings = load(); }
 		catch { ctx.ui.notify("Could not load statusline.json. Run /statusline reload to inspect it.", "error"); }
 		apply(ctx);
 	});
 	pi.on("model_select", () => footer?.refresh());
-	pi.on("session_tree", () => footer?.refresh());
+	pi.on("session_tree", () => { epoch++; footer?.refresh(); });
 	pi.on("session_info_changed", () => footer?.refresh());
 	pi.on("thinking_level_select", () => footer?.refresh());
 	pi.on("session_shutdown", (_, ctx) => {
+		epoch++;
 		if (footer) ctx.ui.setFooter(undefined);
 	});
 
-	pi.registerCommand("statusline", {
+	offerSettings(pi, { id: "statusline", category: "ui", items() {
+		const match = Object.keys(presets).find(key => JSON.stringify(presets[key]) === JSON.stringify(settings.lines));
+		return [
+			toggle("enabled", "Custom statusline", "Replace the native footer using the current layout.", settings.enabled, true,
+				(on, ctx) => command.handler(on ? "on" : "off", ctx)),
+			{
+				key: "preset", label: "Statusline preset", description: "Apply a built-in or saved layout and enable the footer.",
+				value: match ?? "Custom", values: [...Object.keys(presets), ...layoutNames().map(name => "load " + name)],
+				fallback: "balanced", apply: (value, ctx) => command.handler(value, ctx),
+			},
+			{ key: "editor", label: "Edit statusline", description: "Open the live layout editor. Enter saves; Esc cancels.",
+				value: "Open ›", apply: (_, ctx) => command.handler("", ctx) },
+		];
+	} });
+	const command = {
 		description: "Preview and arrange footer components (/statusline [on|off|reload|reset|list|save|load|delete|preset])",
-		getArgumentCompletions(prefix) {
+		getArgumentCompletions(prefix: string) {
 			const lower = prefix.toLowerCase();
 			const trimmed = lower.trim();
 			if (!trimmed) return commands.map(value => ({ value, label: value }));
@@ -79,7 +96,8 @@ export default function statusline(pi: ExtensionAPI) {
 			const matches = commands.filter(c => c.startsWith(trimmed));
 			return matches.length ? matches.map(value => ({ value, label: value })) : null;
 		},
-		async handler(args, ctx) {
+		async handler(args: string, ctx: ExtensionCommandContext) {
+			const token = epoch;
 			if (ctx.mode !== "tui" || !ctx.hasUI || isWorker()) throw new Error("/statusline requires interactive Pi.");
 			const raw = args.trim().toLowerCase();
 			const parts = raw ? raw.split(/\s+/) : [];
@@ -107,7 +125,7 @@ export default function statusline(pi: ExtensionAPI) {
 					// When disabled, mount temporarily for the editor and undo on cancel.
 					if (!footer) install(ctx);
 					const layout = await editLayout(ctx, current, footer!.snapshot);
-					if (!layout) return;
+					if (!layout || token !== epoch || ctx.signal?.aborted) return;
 					if (JSON.stringify(load()) !== JSON.stringify(current)) {
 						return ctx.ui.notify("Settings changed while editing. Run /statusline again.", "warning");
 					}
@@ -155,8 +173,9 @@ export default function statusline(pi: ExtensionAPI) {
 				await showError(ctx, { title: "Statusline unchanged", summary: "Could not read or save statusline.json.",
 					recovery: "Check the layout and file permissions, then run /statusline reload.", error });
 			} finally {
-				apply(ctx);
+				if (epoch === token) apply(ctx);
 			}
 		},
-	});
+	};
+	pi.registerCommand("statusline", command);
 }

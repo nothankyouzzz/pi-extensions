@@ -1,5 +1,5 @@
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { showError, plainLine } from "@nothankyouzzz/pi-kit/extension";
+import { choices as profileChoices, offerSettings, offOn, showError, plainLine } from "@nothankyouzzz/pi-kit/extension";
 import { isWorker } from "@nothankyouzzz/pi-contracts";
 import { findActivityPanel } from "@nothankyouzzz/pi-contracts/activity";
 import { selectionPicker } from "@nothankyouzzz/pi-contracts/selection";
@@ -162,6 +162,10 @@ const tool: ToolDefinition<typeof toolParameters, ChangeSummaryDetails> = {
 const choices = [...MODES, "session", "last", "text"];
 
 function createCommand(pi: ExtensionAPI) {
+	const prefs = profileChoices("diff", { details: offOn });
+	offerSettings(pi, { id: "diff", category: "ui", items: () => [
+		prefs.item("details", "Diff outline", "Open patches with file details and hunk index. Press i to toggle within a patch."),
+	] });
 	return {
 		description: "Review Git changes: working tree, staged or branch vs base (/diff [working|staged|branch|session|last|text])",
 		getArgumentCompletions(prefix: string) {
@@ -201,6 +205,7 @@ function createCommand(pi: ExtensionAPI) {
 			const picker = selectionPicker(pi);
 			const result = await ctx.ui.custom<DraftRequest | undefined>((tui, theme, keys, done) =>
 				createDiffPanel(snapshot, initialMode, {
+					showDetails: prefs.get("details") === "On",
 					canSelect: !!picker,
 					theme,
 					keys,

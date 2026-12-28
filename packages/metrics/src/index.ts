@@ -4,7 +4,7 @@ import { getAgentDir, type ExtensionAPI, type ExtensionCommandContext, type Exte
 import { isWorker } from "@nothankyouzzz/pi-contracts";
 import { readPreferencesFile, writePreferencesFile } from "@nothankyouzzz/pi-contracts/preferences";
 import { statusline } from "@nothankyouzzz/pi-contracts/statusline";
-import { showError, sessionGuard } from "@nothankyouzzz/pi-kit/extension";
+import { offerSettings, toggle, showError, sessionGuard } from "@nothankyouzzz/pi-kit/extension";
 import { RequestMetrics, type Progress, type Turn } from "./collector.ts";
 import { finalStatus, liveStatus, smoothRates } from "./format.ts";
 import { ENTRY_TYPE, History } from "./history.ts";
@@ -194,6 +194,22 @@ export default function metrics(pi: ExtensionAPI) {
 				ctx.ui.notify("Usage: /metrics [on|off|toggle|clear|persist on|persist off]", "warning");
 				return;
 		}
+		await update(change, ctx);
+	}
+
+	offerSettings(pi, { id: "metrics", category: "ui", items: () => [
+		toggle("enabled", "Performance metrics", "Measure timing and throughput on future requests.", prefs.enabled, true,
+			(enabled, ctx) => update({ enabled }, ctx)),
+		toggle("persist", "Save timing samples", "Record future samples in the current Pi session log. No backfill.", prefs.persist, false,
+			(persist, ctx) => update({ persist }, ctx), "Record timing metadata for future requests in saved sessions?"),
+		{
+			key: "refresh", label: "Metrics refresh interval", description: "Status updates during generation. Takes effect on the next request.",
+			value: (prefs.refreshMs ?? FRAME_MS) + " ms", values: ["16 ms", "33 ms", "50 ms", "100 ms", "250 ms", "500 ms", "1000 ms"],
+			fallback: "33 ms", apply: (value, ctx) => update({ refreshMs: Number.parseInt(value) }, ctx),
+		},
+	] });
+
+	async function update(change: Partial<Preferences>, ctx: ExtensionCommandContext) {
 		try {
 			const next = { ...preferences(path), ...change };
 			writePreferencesFile(path, next);

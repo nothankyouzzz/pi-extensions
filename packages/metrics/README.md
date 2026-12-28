@@ -47,7 +47,7 @@ The report is a scrollable snapshot with wrapped narrow layouts. Like the dashbo
 
 ## Live display
 
-During a request, a single clock updates the live estimates every 33 ms by default. Change `refreshMs` in `metrics.json` (integer, 16–1000 ms) and run `/reload` to choose another cadence. This controls how often the extension publishes changed values, not the terminal's frame rate or provider throughput. The first token and final response update immediately.
+During a request, a single clock updates the live estimates every 33 ms by default. Use `/prefs metrics` to change this live for the next request, or change `refreshMs` in `metrics.json` (integer, 16–1000 ms) and run `/reload` to choose another cadence. This controls how often the extension publishes changed values, not the terminal's frame rate or provider throughput. The first token and final response update immediately.
 
 Only live rates are smoothed (120 ms exponential time constant). Every delta is counted, with fractional estimates kept until formatting. TTFT and the completed measurements in the footer and dashboard are not smoothed. There is no timer between requests.
 

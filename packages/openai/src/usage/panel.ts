@@ -126,7 +126,7 @@ function describe(limit: QuotaPool, prior: QuotaPool | undefined, now: number, d
 	return lines;
 }
 
-export async function showUsage(ctx: ExtensionCommandContext, store?: QuotaStore) {
+export async function showUsage(ctx: ExtensionCommandContext, store?: QuotaStore, initialTrends = false) {
 	const model = ctx.model;
 	if (ctx.mode !== "tui" || !ctx.hasUI || !model) return;
 	const source = route(model);
@@ -140,7 +140,7 @@ export async function showUsage(ctx: ExtensionCommandContext, store?: QuotaStore
 	const captured: CapturedQuota[] | undefined = pools
 		? store && source === "codex" ? store.capture(pools) : pools.map(pool => ({ pool }))
 		: undefined;
-	let detail = false;
+	let detail = trends && initialTrends;
 	await showReport(ctx, {
 		width: 66,
 		title: () => detail ? `${heading} · trends` : heading,
