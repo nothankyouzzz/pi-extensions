@@ -1,0 +1,61 @@
+# @nothankyouzzz/pi-statusline
+
+A one- or two-line footer for interactive Pi. It works on its own. No polling, network requests, performance collector or custom session entries.
+
+```text
+~/project (main)                         (openai-codex) model · high · fast
+24.4%/828k · CH 99.9% · 7d 19%                       ttft 4.18s · 42.8 t/s
+```
+
+From the [built workspace](../../README.md), run `pi install ./packages/statusline`, then `/reload`. Remove any other footer replacement first. Tested on Pi 1.12.0 and Node 24. The example includes optional quota and speed from [pi-openai](../openai) and timings from [pi-metrics](../metrics).
+
+## Arrange the footer
+
+Open **`/statusline`**. The preview uses your actual session, terminal width and live extension statuses. A dash in the component list means the value is currently unavailable. The footer skips missing fields, separators and empty rows without deleting your choices.
+
+| Key | Action |
+| --- | --- |
+| ↑ / ↓ or k / j | Select a setting or component. PgUp / PgDn move by a page. |
+| ← / → | Change the preset, row count or separator, or reorder a component on its side. |
+| Space | Show or hide the selected component. |
+| Tab / Shift+Tab | Move between left and right sides of each row. |
+| Enter / Esc | Save and enable the preview / cancel without writing. |
+
+The default **Balanced** layout keeps project and model information above usage and performance. **Minimal** fits the directory, branch, model and context on one line. **Performance** puts response timing beside the model, with token totals below.
+
+- `/statusline minimal`, `balanced` or `performance` applies a preset immediately, keeping the separator.
+- `/statusline off` restores Pi's native footer. `/statusline on` brings your layout back. Neither affects other extensions. Use `/metrics off` to stop measuring.
+- `/statusline reset` restores Balanced and its default separator. `/statusline reload` rereads the file without reloading extensions.
+
+## File format
+
+Preferences live in `statusline.json` in Pi's agent directory (normally `~/.pi/agent`). No file is needed for defaults. This is the default layout:
+
+```json
+{
+  "enabled": true,
+  "lines": [
+    { "left": ["cwd", "git", "session"], "right": ["provider", "model", "thinking", "speed"] },
+    { "left": ["context", "cache", "usage"], "right": ["ttft", "tps"] }
+  ],
+  "separator": " · "
+}
+```
+
+Use one or two rows. Each row has a left and right array; each ID can appear once. With the default separator, branch and provider use compact spacing. Use any short single-line separator for uniform spacing. On narrow screens the footer shortens long paths and drops lower-priority fields before clipping text. Unrelated Pi status notices stay on a separate line.
+
+| IDs | Source |
+| --- | --- |
+| `cwd`, `git`, `session` | Working directory, current branch and optional session name. |
+| `provider`, `model`, `thinking` | Pi's active selection. Provider appears when several are available, thinking on reasoning models. |
+| `context`, `cache` | Estimated context usage (unknown after compaction until the next response) and the most recent assistant prompt's cache-read share. |
+| `cost`, `input`, `output` | Session totals across all branches and models. Input includes cache reads and writes. |
+| `speed`, `quota` | Active provider status slots. `usage` shows quota when available, otherwise nonzero estimated session cost. |
+| `ttft`, `tps` | Optional live first-token latency and throughput. |
+| Other IDs | A component published with [pi-contracts](../contracts#compose-a-footer), e.g. `git-changes`. Live components appear in the editor even before you choose a position. |
+
+An invalid document is reported, not overwritten. Fix it and use `/statusline reload`. If replacing a combined metrics/footer extension, remove that extension before loading these packages to avoid duplicate commands and hooks.
+
+## License
+
+[MIT + No Capture (MITNC-1.1)](../../LICENSE) · source available, not OSI open source. The complete terms are included in the package.

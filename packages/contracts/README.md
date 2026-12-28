@@ -50,6 +50,19 @@ All three methods are optional. Unregister only your own instance: Pi can retain
 
 Create a `statusPublisher("usage")` or `statusPublisher("speed")` once per publisher. Call it with `(ctx, model.provider, text)` to update or `(ctx, undefined)` to clear. A footer calls `footerStatuses(footerData.getExtensionStatuses(), ctx.model?.provider)` for the active values and unrelated entries. No provider-name list or polling is needed.
 
+For a user-placeable footer component, publish a **single display value** rather than a widget. This uses Pi's `setStatus("statusline:<id>", text)` and keeps the text visible even with the native footer:
+
+```ts
+import { statusline } from "@nothankyouzzz/pi-contracts/statusline";
+
+statusline.publish(ctx, "git-changes", "+10 -2");
+statusline.publish(ctx, "git-changes"); // clear only this component
+```
+
+Use a unique lower-case name (letters, digits, dot, underscore or dash, starts with a letter, up to 64 characters). Avoid built-in component names. `statusline.read(other)` separates components from ordinary notices after calling `footerStatuses`. This is a shared UI namespace, not a way to send private data.
+
+From `@nothankyouzzz/pi-contracts/preferences`, `readPreferencesFile(path)` returns parsed JSON, or undefined for a missing file. `writePreferencesFile(path, value)` atomically replaces a small JSON document. Both are synchronous and throw on errors; validate your own schema and use them only at startup or on explicit commands.
+
 Worker launchers set `PI_AGENT_ROLE=worker`. The `isWorker()` helper also recognizes legacy subagent and swarm launches. This is a UI and cost-policy hint, not an authorization check.
 
 ## License

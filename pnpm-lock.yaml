@@ -189,7 +189,21 @@ importers:
 
   packages/contracts: {}
 
+  packages/metrics:
+    dependencies:
+      '@nothankyouzzz/pi-contracts':
+        specifier: workspace:^
+        version: link:../contracts
+
   packages/openai:
+    dependencies:
+      '@nothankyouzzz/pi-contracts':
+        specifier: workspace:^
+        version: link:../contracts
+
+  packages/session-cwd: {}
+
+  packages/statusline:
     dependencies:
       '@nothankyouzzz/pi-contracts':
         specifier: workspace:^

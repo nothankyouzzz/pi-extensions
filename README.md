@@ -1,11 +1,14 @@
 # pi-extensions
 
-Two [Pi](https://pi.dev) extensions you can use independently, plus a small library for authors who want their extensions to work together.
+Five [Pi](https://pi.dev) extensions you can use independently, plus a small library for authors who want their extensions to work together.
 
 | Package | What you get |
 | --- | --- |
 | [pi-openai](packages/openai) | Keep your Pi login and model IDs. See Codex quota, choose a speed tier and use native compaction on supported routes. |
 | [pi-clipboard-images](packages/clipboard-images) | Paste a screenshot as `[image #1]`. Remove the placeholder to leave the image out of the message. |
+| [pi-session-cwd](packages/session-cwd) | Move or fork the full conversation into another working directory with `/cd`. |
+| [pi-statusline](packages/statusline) | Preview a one- or two-line footer, arrange components and save the layout from `/statusline`. |
+| [pi-metrics](packages/metrics) | Measure latency and throughput locally. Compare providers with `/metrics` or `/perf`. |
 | [pi-contracts](packages/contracts) | Read provider capabilities, prepare side conversations and compose footer statuses. This is a library, not a Pi extension. |
 
 **Release status:** source checkout only. The `@nothankyouzzz` npm scope is provisional. No public npm installation is required.
@@ -18,12 +21,15 @@ Tested with Pi 1.12.0, Node.js 24 and pnpm 12.16.1. From the repository root:
 pnpm install --frozen-lockfile --ignore-scripts
 pnpm build
 
-# Choose one, or pass both -e flags in the same invocation.
+# Choose one, or combine -e flags in the same invocation.
+pi -e ./packages/session-cwd
 pi -e ./packages/clipboard-images
 pi -e ./packages/openai
+pi -e ./packages/statusline
+pi -e ./packages/metrics
 ```
 
-For persistent installation, use `pi install ./packages/clipboard-images` or `pi install ./packages/openai`, then run `/reload` in an existing session. Pi loads local packages from this checkout. Keep it in place while they are installed. Don't load two extensions that replace the same provider or editor.
+For persistent installation, use `pi install ./packages/<directory>` (for example `pi install ./packages/session-cwd`), then run `/reload` in an existing session. Pi loads local packages from this checkout. Keep it in place while they are installed. Don't load two extensions that replace the same provider, editor or footer.
 
 **Before using native compaction:** Pi needs the OpenAI extension to replay encrypted checkpoints. If you plan to remove the extension, [convert those sessions to text first](packages/openai/COMPACTION.md).
 
@@ -31,6 +37,8 @@ For persistent installation, use `pi install ./packages/clipboard-images` or `pi
 
 - The OpenAI extension uses Pi's existing authentication. On supported OAuth routes it requests the account's model list during Pi's online catalog refresh. `/usage` reads previous responses and makes no extra quota request.
 - A pasted image is attached when you send the message. Its contents go to the model provider you have selected. Merely typing a path does not attach a file.
+- `/cd` transfers the full session tree locally. Only switch to a project whose extensions you trust with this history.
+- The statusline reads Pi's session usage and UI statuses. It does not collect timing data. Metrics calculates timing locally. New measurements stay in memory unless you opt in to session recording with `/metrics persist on`.
 - The contracts library does not open connections or register any tools.
 
 ## Development
@@ -38,7 +46,7 @@ For persistent installation, use `pi install ./packages/clipboard-images` or `pi
 ```sh
 pnpm check          # build contracts, then type-check source and tests
 pnpm test           # local fixtures and mocked model transports
-pnpm run pack:all   # write the three package archives to artifacts/
+pnpm run pack:all   # write the package archives to artifacts/
 pnpm run smoke      # install those archives offline and load them in Pi
 ```
 

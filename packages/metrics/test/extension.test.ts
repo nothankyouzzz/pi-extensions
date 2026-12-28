@@ -1,0 +1,232 @@
+import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { test, type TestContext } from "node:test";
+import { fileURLToPath } from "node:url";
+import { getAgentDir, type ExtensionAPI, type ExtensionCommandContext, type RegisteredCommand, type SessionEntry } from "@earendil-works/pi-coding-agent";
+import { type Component, visibleWidth } from "@earendil-works/pi-tui";
+import metrics from "../src/index.ts";
+import { legacy, message, saved } from "./fixtures.ts";
+
+function harness(t: TestContext, mode = "tui", worker = false) {
+	const dir = mkdtempSync(fileURLToPath(new URL("prefs-", import.meta.url)));
+	t.mock.property(process, "env", {
+		...process.env, PI_CODING_AGENT_DIR: dir,
+		PI_AGENT_ROLE: worker ? "worker" : "", PI_SUBAGENT_ID: "", PI_SWARM_MEMBER: "",
+	});
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	assert.equal(getAgentDir(), dir);
+
+	let now = 0;
+	const timers = new Map<object, () => void>();
+	t.mock.method(performance, "now", () => now);
+	t.mock.method(globalThis, "setInterval", (tick: () => void) => {
+		const handle = { unref() {} };
+		timers.set(handle, tick);
+		return handle;
+	});
+	t.mock.method(globalThis, "clearInterval", (handle: object) => timers.delete(handle));
+	const handlers = new Map<string, (event: unknown, ctx: unknown) => void>();
+	const commands = new Map<string, RegisteredCommand["handler"]>();
+	const appended: { type: string; data: unknown }[] = [];
+	const statuses = new Map<string, string | undefined>();
+	const notices: string[] = [];
+	const branch: SessionEntry[] = [];
+	let overlay: Component;
+	let closed = false;
+	const ui = {
+		theme: { fg: (tone: string, text: string) => tone + ":" + text },
+		notify(text: string) { notices.push(text); },
+		setStatus(name: string, value?: string) { statuses.set(name, value); },
+		async custom(factory: (...args: object[]) => Component) {
+			overlay = factory(
+				{ terminal: { rows: 24 }, requestRender() {} },
+				{ fg: (_: string, s: string) => `\x1b[32m${s}\x1b[0m`, bold: (s: string) => s },
+				{ matches: (data: string, key: string) => data === key },
+				() => { closed = true; },
+			);
+		},
+	};
+	const ctx = { ui, mode, hasUI: mode === "tui" || mode === "rpc", sessionManager: { getBranch: () => branch },
+		model: { provider: "one", id: "quick" }, thinkingLevel: "high" };
+	metrics({
+		on(name: string, handler: (event: unknown, ctx: unknown) => void) { handlers.set(name, handler); },
+		registerCommand(name: string, command: RegisteredCommand) { commands.set(name, command.handler); },
+		appendEntry(type: string, data: unknown) { appended.push({ type, data }); },
+	} as unknown as ExtensionAPI);
+
+	const emit = (event: string, payload: unknown = {}) => handlers.get(event)!(payload, ctx);
+	return {
+		path: join(dir, "metrics.json"), branch, statuses, notices, appended, timers, emit,
+		command: (args: string, name = "metrics") => commands.get(name)!(args, ctx as unknown as ExtensionCommandContext),
+		advance(ms: number) { now += ms; for (const tick of timers.values()) tick(); },
+		start() {
+			emit("turn_start");
+			emit("before_provider_request", { payload: "private prompt" });
+		},
+		delta() {
+			emit("message_update", { assistantMessageEvent: { partial: message, type: "text_delta", delta: "private delta" } });
+		},
+		finish() { emit("message_end", { message }); },
+		end() { emit("turn_end", { messageEntryId: "assistant" }); },
+		render(width = 116) { return overlay.render(width); },
+		key(data: string) { overlay.handleInput!(data); },
+		closed: () => closed,
+	};
+}
+
+test("default is in-memory only; the two statusline slots follow stream, branch and shutdown", t => {
+	const h = harness(t);
+	h.emit("session_start");
+	h.start();
+	assert.equal(h.timers.size, 1);
+	h.advance(200);
+	assert.equal(h.statuses.get("statusline:ttft"), "muted:prefill 200ms…");
+	h.delta();
+	h.advance(1_000);
+	assert.equal(h.statuses.get("statusline:ttft"), "ttft 200ms");
+	assert.match(h.statuses.get("statusline:tps")!, /^~.* t\/s /);
+	h.finish();
+	h.end();
+	assert.equal(h.timers.size, 0);
+	assert.equal(h.statuses.get("statusline:tps"), "100 t/s");
+	assert.equal(h.appended.length, 0);
+	assert.equal(existsSync(h.path), false);
+	h.emit("session_tree");
+	assert.equal(h.statuses.get("statusline:ttft"), undefined);
+	h.branch.push({ type: "message", id: "assistant", parentId: null, timestamp: "", message });
+	h.emit("session_tree");
+	assert.equal(h.statuses.get("statusline:tps"), "100 t/s");
+	h.start();
+	h.emit("session_shutdown");
+	assert.equal(h.timers.size, 0);
+	assert.deepEqual([...h.statuses.values()], [undefined, undefined]);
+});
+
+test("recording is opt-in, metadata-only, and clear never edits the session", async t => {
+	const h = harness(t);
+	h.branch.push(saved());
+	h.emit("session_start");
+	assert.equal(h.statuses.get("statusline:ttft"), "ttft 1.2s");
+	await h.command("");
+	assert.match(h.render()[0], /1 turn ·/);
+	h.key("q");
+	await h.command("persist on", "perf");
+	h.start();
+	h.emit("after_provider_response", { status: 429, headers: { foo: "private header" } });
+	h.delta();
+	h.advance(100);
+	h.finish();
+	assert.equal(h.appended.length, 0);
+	h.end();
+	h.end();
+	assert.equal(h.appended.length, 1);
+	assert.equal(h.appended[0].type, "model-metrics-turn");
+	assert.doesNotMatch(JSON.stringify(h.appended), /private/);
+	assert.equal(h.statuses.get("statusline:ttft"), "error:err 429 · 100ms");
+	assert.equal(h.statuses.get("statusline:tps"), undefined);
+	await h.command("clear");
+	assert.equal(h.statuses.get("statusline:ttft"), undefined);
+	assert.equal(h.branch.length, 1);
+	h.emit("session_tree");
+	assert.equal(h.statuses.get("statusline:ttft"), "ttft 1.2s");
+	h.start();
+	h.finish();
+	await h.command("persist off");
+	h.end();
+	assert.equal(h.appended.length, 1);
+	assert.deepEqual(JSON.parse(readFileSync(h.path, "utf8")), { enabled: true, persist: false });
+});
+
+test("off stops collection, drops pending writes and never restarts from a stray delta", async t => {
+	const h = harness(t);
+	writeFileSync(h.path, '{"enabled":false,"persist":true}');
+	h.emit("session_start");
+	h.start();
+	h.delta();
+	assert.equal(h.timers.size, 0);
+	await h.command("toggle");
+	h.start();
+	h.finish();
+	await h.command("off");
+	h.end();
+	assert.equal(h.appended.length, 0);
+	assert.deepEqual([...h.statuses.values()], [undefined, undefined]);
+	await h.command("on");
+	h.start();
+	await h.command("off");
+	h.delta();
+	h.finish();
+	h.end();
+	assert.equal(h.timers.size, 0);
+	assert.equal(h.appended.length, 0);
+	assert.deepEqual(JSON.parse(readFileSync(h.path, "utf8")), { enabled: false, persist: true });
+});
+
+test("bad preferences are visible and never overwritten by a command", async t => {
+	const h = harness(t);
+	writeFileSync(h.path, "{oops");
+	h.emit("session_start");
+	h.start();
+	assert.equal(h.timers.size, 0);
+	assert.match(h.notices[0], /disabled.*metrics.json/);
+	await h.command("on");
+	assert.match(h.notices.at(-1)!, /unchanged/);
+	assert.equal(readFileSync(h.path, "utf8"), "{oops");
+	writeFileSync(h.path, '{"enabled":"false"}');
+	await h.command("persist on");
+	assert.match(h.notices.at(-1)!, /boolean/);
+	rmSync(h.path);
+	await h.command("on");
+	h.start();
+	assert.equal(h.timers.size, 1);
+	h.emit("agent_settled");
+	assert.equal(h.timers.size, 0);
+});
+
+for (const mode of ["print", "json", "rpc", "worker"]) {
+	test(`${mode} does not collect, publish or change settings`, async t => {
+		const h = mode === "worker" ? harness(t, "tui", true) : harness(t, mode);
+		h.emit("session_start");
+		await h.command("persist on");
+		h.start();
+		h.delta();
+		assert.equal(h.timers.size, 0);
+		h.finish();
+		h.end();
+		h.emit("session_shutdown");
+		assert.equal(h.statuses.size, 0);
+		assert.equal(h.appended.length, 0);
+		assert.equal(existsSync(h.path), false);
+	});
+}
+
+test("overlay stays within narrow widths, scrolls, exposes token splits, clears and closes", async t => {
+	const h = harness(t);
+	for (let i = 0; i < 24; i++) h.branch.push(saved({ ...legacy, model: "模型 ⚡ " + "x".repeat(80) }));
+	h.emit("session_start");
+	await h.command("", "perf");
+	for (const width of [0, 1, 3, 8, 12, 23, 48, 80, 104, 116]) {
+		const rows = h.render(width);
+		assert.ok(rows.length <= 22);
+		for (const row of rows) assert.ok(visibleWidth(row) <= width, `${width}: ${row}`);
+	}
+	const top = h.render().join("\n");
+	assert.match(top, /Per-Model Summary/);
+	assert.match(top, /Recent Requests/);
+	h.key("j");
+	assert.notEqual(h.render().join("\n"), top);
+	h.key("k");
+	assert.equal(h.render().join("\n"), top);
+	h.key("\x1b[6~");
+	assert.doesNotMatch(h.render().join("\n"), /Per-Model Summary/);
+	h.key("\x1b[5~");
+	h.render();
+	h.key("d");
+	assert.match(h.render().join("\n"), /Cache read 34 \/ write 56/);
+	h.key("c");
+	assert.match(h.render().join("\n"), /No assistant requests/);
+	assert.equal(h.statuses.get("statusline:tps"), undefined);
+	h.key("q");
+	assert.ok(h.closed());
+});

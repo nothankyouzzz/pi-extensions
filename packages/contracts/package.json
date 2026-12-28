@@ -1,6 +1,6 @@
 {
   "name": "@nothankyouzzz/pi-contracts",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Session-local interoperability contracts for Pi extensions",
   "type": "module",
   "license": "SEE LICENSE IN LICENSE",
@@ -24,6 +24,14 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js",
       "default": "./dist/index.js"
+    },
+    "./statusline": {
+      "types": "./dist/statusline.d.ts",
+      "default": "./dist/statusline.js"
+    },
+    "./preferences": {
+      "types": "./dist/preferences.d.ts",
+      "default": "./dist/preferences.js"
     }
   },
   "scripts": {
