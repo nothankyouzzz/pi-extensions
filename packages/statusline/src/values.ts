@@ -1,21 +1,13 @@
-import { homedir } from "node:os";
-import { isAbsolute, relative, sep } from "node:path";
 import type { ExtensionAPI, ExtensionContext, ReadonlyFooterDataProvider } from "@earendil-works/pi-coding-agent";
 import { footerStatuses } from "@nothankyouzzz/pi-contracts";
 import { statusline } from "@nothankyouzzz/pi-contracts/statusline";
-import { money, tokens } from "@nothankyouzzz/pi-kit/format";
-import { summarizeUsage } from "@nothankyouzzz/pi-kit/usage";
+import { money, shortPath, summarizeUsage, tokens } from "@nothankyouzzz/pi-kit/extension";
 import { labels, optional } from "./layout.ts";
 
 export interface Snapshot {
 	values: Map<string, string>;
 	notices: string[];
-}
-
-export function shortPath(dir: string, home = homedir()) {
-	const path = relative(home, dir);
-	if (isAbsolute(path) || path === ".." || path.startsWith(".." + sep)) return dir;
-	return path ? "~" + sep + path : "~";
+	contextTone?: "warning" | "error";
 }
 
 function sessionStats(ctx: ExtensionContext) {
@@ -56,12 +48,13 @@ export function makeSource(pi: ExtensionAPI, ctx: ExtensionContext, footer: Read
 
 		const { input, output, cost, latestHitPercent: hit, context } = cached;
 		const size = context?.contextWindow ?? model?.contextWindow;
+		let contextTone: Snapshot["contextTone"];
 		if (size) {
 			const percent = context?.percent;
 			const limit = (percent == null ? "?" : percent.toFixed(1) + "%") + "/" + tokens(size);
 			const text = limit + (pi.getSettings().compaction?.enabled === false ? " (manual)" : "");
-			const color = (percent ?? 0) > 90 ? "error" : "warning";
-			values.set("context", (percent ?? 0) > 70 ? ctx.ui.theme.fg(color, text) : text);
+			if (percent != null && percent > 70) contextTone = percent > 90 ? "error" : "warning";
+			values.set("context", text);
 		}
 		if (input) values.set("input", "↑ " + tokens(input));
 		if (output) values.set("output", "↓ " + tokens(output));
@@ -71,6 +64,6 @@ export function makeSource(pi: ExtensionAPI, ctx: ExtensionContext, footer: Read
 		if (usage) values.set("quota", usage);
 		const billing = usage || price;
 		if (billing) values.set("usage", billing);
-		return { values, notices: notices.sort(([a], [b]) => a.localeCompare(b)).map(([, value]) => value) };
+		return { values, contextTone, notices: notices.sort(([a], [b]) => a.localeCompare(b)).map(([, value]) => value) };
 	};
 }

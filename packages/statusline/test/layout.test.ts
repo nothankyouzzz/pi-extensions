@@ -5,7 +5,6 @@ import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { draft } from "../src/editor.ts";
 import { defaults, parseSettings, presets, sides } from "../src/layout.ts";
 import { render } from "../src/render.ts";
-import { shortPath } from "../src/values.ts";
 
 const theme = { fg: (_: string, s: string) => "\x1b[2m" + s + "\x1b[0m" } as Theme;
 const snapshot = {
@@ -25,7 +24,33 @@ test("balanced reproduces the two rows, independent extension notices and native
 	assert.match(rows[0], /^\x1b\[2m/);
 	assert.match(stripTerminalSequences(rows[0]), /^~\/project \(main\) • Roadmap  +\(p\) model · high · fast$/);
 	assert.match(stripTerminalSequences(rows[1]), /^24\.4%\/828k · CH 99\.9% · 7d 19%  +ttft 4\.18s · 42\.8 t\/s$/);
-	assert.equal(rows[2], "watch ready ok");
+	assert.equal(stripTerminalSequences(rows[2]), "watch ready ok");
+});
+
+test("a context warning cannot brighten separators, neighbouring values or right-aligned metrics", () => {
+	const colors = { dim: 90, warning: 33, error: 31 };
+	// Pi's fg() resets the foreground at the end of each run, not to the
+	// previous color. Looking only at the start of an ANSI line misses this bug.
+	const terminal = { fg: (tone: keyof typeof colors, s: string) => "\x1b[" + colors[tone] + "m" + s + "\x1b[39m" } as Theme;
+	const values = new Map(snapshot.values);
+	values.set("context", "83.6%/828k");
+	values.set("usage", "\x1b[1;31m$303.63\x1b[0m");
+	values.set("ttft", "\x1b[33mttft 4.02s\x1b[39m");
+	values.set("tps", "12.2 t/s");
+	for (const contextTone of ["warning", "error", undefined] as const) {
+		const rows = render(defaults(), { values, contextTone, notices: ["\x1b[31mNotice\x1b[39m"] }, terminal, 164);
+		assert.match(stripTerminalSequences(rows[1]), /^83\.6%\/828k · CH 99\.9% · \$303\.63 +ttft 4\.02s · 12\.2 t\/s$/);
+		for (const line of rows) {
+			let color = "39";
+			for (const token of line.split(/(\x1b\[[0-9;]*m)/)) {
+				if (token.startsWith("\x1b[")) color = token.slice(2, -1);
+				else if (token.trim()) {
+					const expected = token === "83.6%/828k" && contextTone ? contextTone : "dim";
+					assert.equal(color, String(colors[expected]), token);
+				}
+			}
+		}
+	}
 });
 
 test("missing publishers leave no ghost separators or empty rows; availability is live", () => {
@@ -60,8 +85,6 @@ test("narrow and wide terminals respect display columns, controls, CJK, ANSI, an
 	assert.match(small[0], /终点 +model/);
 	assert.match(small[1], /24\.4%\/828k/);
 	assert.doesNotMatch(small[0], /Roadmap|\(p\)/);
-	assert.equal(shortPath("/home/pi", "/home/pi"), "~");
-	assert.equal(shortPath("/home/pika", "/home/pi"), "/home/pika");
 });
 
 test("settings accept absent component IDs but reject typos, duplicates and control sequences", () => {

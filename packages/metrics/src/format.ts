@@ -1,6 +1,6 @@
 import { failed, type Progress, type Turn } from "./collector.ts";
 
-import { duration, tokens } from "@nothankyouzzz/pi-kit/format";
+import { duration, tokens } from "@nothankyouzzz/pi-kit/extension";
 
 export function speed(value: number): string {
 	if (value <= 0) return "-";

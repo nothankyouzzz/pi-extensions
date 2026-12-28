@@ -3,7 +3,7 @@ import { test, type TestContext } from "node:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { getKeybindings, type Component } from "@earendil-works/pi-tui";
+import { getKeybindings, type Component, type TuiMouseEvent } from "@earendil-works/pi-tui";
 import {
 	SessionManager, type ExtensionAPI, type ExtensionCommandContext, type RegisteredCommand,
 	type ReadonlyFooterDataProvider, type Theme,
@@ -61,6 +61,7 @@ function fixture(t: TestContext) {
 		ctx, path, sm, statuses, emit, run, errors, data, tui,
 		render: () => footer?.render(105), key: (data: string) => editor!.handleInput!(data),
 		preview: (width = 95) => editor!.render(width),
+		click: (x: number, y: number) => editor!.handleMouse?.({ type: "click", button: "left", x, y } as TuiMouseEvent),
 		projections: () => projections, subscriptions: () => subscriptions,
 		complete: (prefix: string) => command.getArgumentCompletions!(prefix),
 	};
@@ -78,6 +79,20 @@ test("the footer is interactive only and stays out of worker sessions", t => {
 	f.emit("session_start");
 	assert.equal(f.subscriptions(), 0);
 	assert.ok(!existsSync(f.path));
+});
+
+test("only the context gauge crosses the 70% and 90% color thresholds", t => {
+	const f = fixture(t);
+	Object.assign(f.ctx.ui, { theme: { fg: (tone: string, value: string) => tone + ":" + value } });
+	f.statuses.set("statusline:tps", "12 t/s");
+	f.emit("session_start");
+	for (const [percent, tone] of [[70, "dim"], [83.6, "warning"], [90, "warning"], [90.1, "error"]] as const) {
+		Object.assign(f.ctx, { getContextUsage: () => ({ percent, contextWindow: 828_400 }) });
+		f.sm.appendCustomEntry("test", { percent });
+		const line = f.render()![1];
+		assert.ok(line.startsWith(tone + ":" + percent.toFixed(1) + "%/828k"), line);
+		assert.ok(line.endsWith("dim:12 t/s"));
+	}
 });
 
 test("actual session entries supply billing, cache and context; hot renders do not reproject", t => {
@@ -152,6 +167,32 @@ test("real Pi key decoding: preview, move, toggle, cancel, save, disable and res
 	await f.run("minimal");
 	assert.equal(f.render()?.length, 2); // one configured row plus the extension notice
 	assert.deepEqual(f.errors, []);
+});
+
+test("editor follows the selected component between visual lanes, including click selection", async t => {
+	const f = fixture(t);
+	f.tui.terminal.rows = 38;
+	f.emit("session_start");
+	const opened = f.run();
+	const frame = f.preview(98);
+	const line = frame.findIndex(s => s.includes("Provider") && s.includes("Model"));
+	assert.ok(line > 0);
+	assert.ok(f.click(frame[line].indexOf("Model") + 1, line)?.handled);
+	assert.match(f.preview(98).join("\n"), /› Model/);
+	f.key("\t");
+	assert.match(f.preview(98).join("\n"), /Line 2.*› Model/);
+	f.key(" ");
+	assert.match(f.preview(98).join("\n"), /Hidden.*› Model/);
+	f.key(" ");
+	f.key("\x1b[D");
+	assert.match(f.preview(98).join("\n"), /Line 2.*› Model.*Quota or cost/);
+	for (const h of [3, 7, 9, 10, 15, 23, 45]) {
+		f.tui.terminal.rows = h;
+		for (const w of [1, 15, 24, 28, 38, 48, 62, 70, 87, 94, 98]) assertFits(f.preview(w), w, h - 2);
+	}
+	f.key("\x1b");
+	await opened;
+	assert.equal(existsSync(f.path), false);
 });
 
 test("worker slots can be positioned without enabling either optional plugin by default", async t => {

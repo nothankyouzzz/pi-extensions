@@ -1,6 +1,6 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
-import { sliceByColumn, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
-import { singleLine } from "@nothankyouzzz/pi-kit/ui";
+import { sliceByColumn, stripTerminalSequences, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { plainLine } from "@nothankyouzzz/pi-kit/extension";
 import { separator, type Layout } from "./layout.ts";
 import type { Snapshot } from "./values.ts";
 
@@ -9,7 +9,9 @@ const priority: Record<string, number> = {
 	thinking: 7, ttft: 8, tps: 9, usage: 10, quota: 10, cwd: 11, model: 12, context: 13,
 };
 
-function join(ids: string[], values: Map<string, string>, sep: string) {
+type Paint = (text: string, id?: string) => string;
+
+function join(ids: string[], values: Map<string, string>, sep: string, paint?: Paint) {
 	let text = "";
 	let prev: string | undefined;
 	for (const id of ids) {
@@ -18,13 +20,15 @@ function join(ids: string[], values: Map<string, string>, sep: string) {
 			if ((prev === "cwd" && id === "git") || (prev === "provider" && id === "model")) glue = " ";
 			if ((prev === "cwd" || prev === "git") && id === "session") glue = " • ";
 		}
-		text += (prev ? glue : "") + values.get(id);
+		const value = values.get(id)!;
+		if (prev) text += paint ? paint(glue) : glue;
+		text += paint ? paint(value, id) : value;
 		prev = id;
 	}
 	return text;
 }
 
-function columns(left: string[], right: string[], values: Map<string, string>, sep: string, width: number) {
+function columns(left: string[], right: string[], values: Map<string, string>, sep: string, width: number, paint: Paint) {
 	// Drop whole fields before clipping the last one. Preserve the project
 	// basename rather than allowing a deep working directory to evict the model.
 	const ids = [...left, ...right];
@@ -44,8 +48,11 @@ function columns(left: string[], right: string[], values: Map<string, string>, s
 		const l = join(left, values, sep);
 		const r = join(right, values, sep);
 		const gap = width - visibleWidth(l) - visibleWidth(r);
-		if (gap >= (l && r ? 2 : 0)) return r ? l + " ".repeat(gap) + r : l;
-		if (left.length + right.length === 1) return truncateToWidth(l || r, width, "…");
+		if (gap >= (l && r ? 2 : 0)) {
+			const first = join(left, values, sep, paint);
+			return r ? first + " ".repeat(gap) + join(right, values, sep, paint) : first;
+		}
+		if (left.length + right.length === 1) return paint(truncateToWidth(l || r, width, "…"), id);
 		const side = left.includes(id) ? left : right;
 		side.splice(side.indexOf(id), 1);
 	}
@@ -56,15 +63,19 @@ export function render(layout: Layout, snapshot: Snapshot, theme: Theme, width: 
 	if (width < 1) return [];
 	const values = new Map<string, string>();
 	for (const [id, text] of snapshot.values) {
-		const clean = singleLine(text);
+		const clean = plainLine(text);
 		if (clean && visibleWidth(clean)) values.set(id, clean);
 	}
+	// Style after fitting. A foreground reset at the end of one component
+	// must never determine the color of a sibling or the opposite column.
+	const paint: Paint = (text, id) => theme.fg(id === "context" && snapshot.contextTone ? snapshot.contextTone : "dim",
+		stripTerminalSequences(text));
 	const lines: string[] = [];
 	for (const { left, right } of layout.lines) {
-		const line = columns(left.filter(id => values.has(id)), right.filter(id => values.has(id)), values, layout.separator, width);
-		if (line) lines.push(theme.fg("dim", line));
+		const line = columns(left.filter(id => values.has(id)), right.filter(id => values.has(id)), values, layout.separator, width, paint);
+		if (line) lines.push(line);
 	}
-	const notices = snapshot.notices.map(singleLine).filter(Boolean).join(" ");
-	if (notices) lines.push(truncateToWidth(notices, width, "…"));
+	const notices = snapshot.notices.map(plainLine).filter(Boolean).join(" ");
+	if (notices) lines.push(paint(truncateToWidth(notices, width, "…")));
 	return lines;
 }

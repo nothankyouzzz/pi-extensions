@@ -1,8 +1,9 @@
 import type { ExtensionCommandContext, Theme } from "@earendil-works/pi-coding-agent";
-import { wrapTextWithAnsi } from "@earendil-works/pi-tui";
-import { duration, money, tokens } from "@nothankyouzzz/pi-kit/format";
-import { showReport, singleLine as plain, table } from "@nothankyouzzz/pi-kit/ui";
-import { failed, modelKey, type Turn } from "./collector.ts";
+import { visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import {
+	cell, duration, money, pair, relativeBar, showReport, plainLine as plain, table, tokens,
+} from "@nothankyouzzz/pi-kit/extension";
+import { failed, modelKey, type ModelIdentity, type Turn } from "./collector.ts";
 import { speed } from "./format.ts";
 import type { History } from "./history.ts";
 
@@ -37,73 +38,131 @@ export function summarize(turns: readonly Turn[]) {
 	});
 }
 
-function bar(value: number, max: number): string {
-	const eighths = Math.round(64 * (value / max));
-	const full = Math.floor(eighths / 8);
-	return ("█".repeat(full) + " ▏▎▍▌▋▊▉"[eighths % 8]).slice(0, 8).padEnd(8);
+// The model or section label matters more than a timestamp or a hint.
+const withHint = (left: string, right: string, width: number) => pair(left, right, width, 8);
+
+// Both tables must qualify a model if more than one provider served it.
+function ambiguousModels(turns: readonly Turn[]) {
+	const providers = new Map<string, string>();
+	const ambiguous = new Set<string>();
+	for (const { provider, model } of turns) {
+		if (providers.has(model) && providers.get(model) !== provider) ambiguous.add(model);
+		providers.set(model, provider);
+	}
+	return ambiguous;
 }
 
-const color = (rate: number) => rate >= 150 ? "success" : rate >= 50 ? "accent" : "warning";
+const modelName = (t: ModelIdentity) => plain(t.provider + "/" + t.model);
+const time = (t: Turn) => new Date(t.timestamp).toTimeString().slice(0, 8);
+const errorName = (t: Turn) => t.httpStatus && t.httpStatus >= 400 ? "HTTP " + t.httpStatus : "Error";
+const rateText = (t: Turn) => t.decodeTps > 0 ? (t.outputEstimated ? "~" : "") + speed(t.decodeTps) : "—";
 
-function summaryRows(turns: readonly Turn[], theme: Theme, width: number): string[] {
-	const groups = summarize(turns);
-	const max = Math.max(150, ...groups.map(g => g.decode));
-	const lines = [theme.bold(theme.fg("toolTitle", "Per-Model Summary · P50 / Avg"))];
-	if (!groups.length) return [...lines, theme.fg("dim", "No successful requests.")];
+function sparkline(values: (number | undefined)[]) {
+	const steps = "▁▂▃▄▅▆▇█";
+	const max = Math.max(0, ...values.map(value => value ?? 0));
+	return values.map(value => value && max ? steps[Math.round((steps.length - 1) * value / max)] : "·").join("");
+}
 
-	const { row, available } = table(width, ["fill", 3, 9, 13, 7, 8, 8], "  ");
-	const wide = available >= 16;
-	if (wide) lines.push(theme.fg("dim", row("Provider/model", "N", "TTFT p50", "Decode TPS", "E2E TPS", "Out Tok", "Speed")));
-	for (const g of groups) {
-		const name = plain(`${g.provider}/${g.model}`);
-		const ttft = duration(g.ttft || undefined);
-		const rate = g.decode ? `${speed(g.decode)}/${speed(g.average)}` : "-";
-		const e2e = speed(g.e2e);
-		const out = tokens(g.output);
-		if (!wide) {
-			lines.push(name, ...wrapTextWithAnsi(
-				`N ${g.count} · TTFT ${ttft} · Decode ${rate} · E2E ${e2e} · Out ${out}`, width));
-			continue;
-		}
-		const latency = !g.ttft ? "dim" : g.ttft <= 3_000 ? "success" : g.ttft <= 10_000 ? "accent" : "warning";
-		lines.push(row(name, String(g.count), theme.fg(latency, ttft), theme.fg(color(g.decode), rate), e2e, out,
-			theme.fg(color(g.decode), bar(g.decode, max))));
+function trends(turns: readonly Turn[], theme: Theme, width: number) {
+	const latest = turns.at(-1)!;
+	const name = modelName(latest);
+	const display = width < visibleWidth(name) + 28 ? plain(latest.model) : name;
+	const title = theme.fg("muted", "Latest   ") + theme.bold(display) + theme.fg("muted", " · " + plain(latest.effort));
+	const half = Math.floor((width - 4) / 2);
+	const n = Math.min(24, Math.max(1, half - 23));
+	const series = turns.filter(t => t.provider === latest.provider && t.model === latest.model).slice(-n);
+	const charts = width >= 62 && series.length >= 3;
+	const history = charts ? `Last ${series.length} → newest` : time(latest);
+	const lines = [withHint(title, theme.fg("muted", history), width)];
+	if (failed(latest)) {
+		lines.push(theme.fg("error", "Latest request · " + errorName(latest)) + theme.fg("muted", "  " + duration(latest.totalMs)));
+	} else {
+		const latency = theme.fg("mdLink", theme.bold(duration(latest.ttftMs)));
+		const decode = theme.fg("success", theme.bold(rateText(latest) + (latest.decodeTps > 0 ? " t/s" : "")));
+		const left = theme.fg("muted", "First token  ") + latency;
+		const right = theme.fg("muted", "Decode  ") + decode;
+		if (charts) {
+			const waits = sparkline(series.map(t => failed(t) ? undefined : t.ttftMs));
+			const rates = sparkline(series.map(t => failed(t) ? undefined : t.decodeTps));
+			lines.push(withHint(left, theme.fg("mdLink", waits), half) + "    " + withHint(right, theme.fg("success", rates), width - half - 4));
+		} else if (width >= 48) {
+			lines.push(cell(left, half + 4) + right);
+		} else lines.push(left, right);
 	}
 	return lines;
 }
 
-function recentRows(turns: readonly Turn[], theme: Theme, width: number, details: boolean): string[] {
-	const lines = [theme.bold(theme.fg("toolTitle", "Recent Requests · newest first"))];
-	const { row, available } = table(width - 9, ["fill", 6, 7, 7, 7, 11, 7, 13, 7]);
-	const wide = available >= 16;
-	if (wide) lines.push(theme.fg("dim", "Time     " + row("Provider/model", "Effort", "Headers", "TTFT", "TTFA", "Decode", "E2E", "Out(think)", "Total")));
+function summaryRows(turns: readonly Turn[], theme: Theme, width: number, ambiguous: Set<string>) {
+	const groups = summarize(turns);
+	const max = Math.max(0, ...groups.map(g => g.decode));
+	const lines = [withHint(theme.bold(theme.fg("accent", "Per-Model Summary")),
+		theme.fg("muted", width >= 65 ? "P50 latency and speed · rates in t/s" : ""), width)];
+	if (!groups.length) return { lines: [...lines, theme.fg("dim", "No successful requests.")], wide: false };
 
-	for (const t of turns.toReversed()) {
-		const time = new Date(t.timestamp).toTimeString().slice(0, 8);
-		const name = plain(`${t.provider}/${t.model}`);
-		const effort = plain(t.effort || "-");
-		const error = failed(t);
-		const headers = duration(t.headersMs);
-		const ttft = duration(t.ttftMs);
-		const ttfa = duration(t.ttfaMs);
-		const rate = error ? `ERR ${t.httpStatus ?? ""}`.trim()
-			: t.decodeTps ? `${t.outputEstimated ? "~" : ""}${speed(t.decodeTps)} t/s` : "-";
-		const rateColor = error ? "error" : color(t.decodeTps);
-		const e2e = error ? "-" : speed(t.e2eTps);
-		const out = tokens(t.outputTokens) + (t.reasoningTokens ? `(${tokens(t.reasoningTokens)})` : "");
-		const total = duration(t.totalMs);
-		if (wide) {
-			lines.push(theme.fg("dim", time) + " " + row(name, effort, headers, ttft, ttfa, theme.fg(rateColor, rate), e2e, out, total));
+	const rail = width >= 96 && groups.length > 1 ? Math.min(16, width - 83) : 0;
+	const sizes = ["fill" as const, 5, 8, 8, 7, 7, width < 83 ? 7 : 8];
+	const { row, available } = table(width, rail ? [...sizes, rail] : sizes, width >= 83 ? "  " : " ");
+	const wide = available >= 19;
+	if (wide) lines.push(theme.fg("muted", row("Provider / model", "Calls", "TTFT", "Decode", "Avg dec", "E2E", "Output", "Rel. speed")));
+	for (const g of groups) {
+		const name = modelName(g);
+		const ttft = duration(g.ttft || undefined);
+		const decode = speed(g.decode), avg = speed(g.average), e2e = speed(g.e2e), output = tokens(g.output);
+		if (!wide) {
+			lines.push(withHint(name, theme.fg("dim", g.count + (g.count === 1 ? " call" : " calls")), width),
+				...wrapTextWithAnsi(`TTFT ${theme.fg("mdLink", ttft)} · Decode ${theme.fg("success", decode)} t/s`, width),
+				...wrapTextWithAnsi(theme.fg("muted", `Avg ${avg} · E2E ${e2e} · Out ${output}`), width));
 		} else {
-			lines.push(`${time} ${name} · ${effort}`, ...wrapTextWithAnsi(
-				`TTFT ${ttft} · TTFA ${ttfa} · Decode ${theme.fg(rateColor, rate)} · E2E ${e2e} · Out ${out} · Headers ${headers} · Total ${total}`, width));
+			// Keep the model ID when both it and its provider won't fit.
+			const id = !ambiguous.has(g.model) && visibleWidth(name) > available ? plain(g.model) : name;
+			lines.push(row(id, String(g.count), theme.fg("mdLink", ttft), theme.fg("success", decode),
+				theme.fg("muted", avg), e2e, output, relativeBar(theme, "success", g.decode, max, rail)));
+		}
+	}
+	return { lines, wide };
+}
+
+function recentRows(turns: readonly Turn[], theme: Theme, width: number, ambiguous: Set<string>, details: boolean) {
+	const lines = [withHint(theme.bold(theme.fg("accent", "Recent Requests")), theme.fg("muted", "Newest first"), width)];
+	const full = width >= 97;
+	const anchors: number[] = [];
+	const columns = full ? ["fill" as const, 7, 8, 8, 8, 9, 7, 13, 8] : ["fill" as const, 6, 8, 9, 8, 8];
+	const { row, available } = table(width - 10, columns);
+	const wide = available >= 14;
+	if (wide) {
+		const header = full ? row("Model", "Effort", "Headers", "TTFT", "TTFA", "Decode", "E2E", "Out (think)", "Total")
+			: row("Model", "Effort", "TTFT", "Decode", "Output", "Total");
+		lines.push(theme.fg("muted", "Time      " + header));
+	}
+	for (const t of turns.toReversed()) {
+		anchors.push(lines.length);
+		const error = failed(t);
+		const ttft = duration(t.ttftMs), ttfa = duration(t.ttfaMs), headers = duration(t.headersMs);
+		const decode = error ? errorName(t) : rateText(t);
+		const e2e = error ? "—" : speed(t.e2eTps);
+		const out = tokens(t.outputTokens);
+		const split = t.reasoningTokens ? out + " (" + tokens(t.reasoningTokens) + ")" : out;
+		const total = duration(t.totalMs);
+		const clock = theme.fg("dim", time(t));
+		const effort = theme.fg("muted", plain(t.effort || "—"));
+		const name = ambiguous.has(t.model) ? modelName(t) : plain(t.model);
+		const rate = theme.fg(error ? "error" : "success", decode);
+		const first = theme.fg("mdLink", ttft);
+		if (wide) {
+			lines.push(clock + "  " + (full ? row(name, effort, headers, first, ttfa, rate, e2e, split, total)
+				: row(name, effort, first, rate, out, total)));
+		} else {
+			lines.push(withHint(clock + "  " + name, effort, width), ...wrapTextWithAnsi(
+				`TTFT ${first} · Decode ${rate}${!error && t.decodeTps > 0 ? " t/s" : ""} · Total ${total}`, width));
 		}
 		if (details) {
-			const split = `Input ${t.inputTokens} · Cache read ${t.cacheReadTokens} / write ${t.cacheWriteTokens} · Cost ${money(t.costUsd, 4)}`;
-			lines.push(...wrapTextWithAnsi(theme.fg("muted", split), width));
+			const extra = full ? "" : `Headers ${headers} · TTFA ${ttfa} · E2E ${e2e} · Out (think) ${split}\n`;
+			const sep = width >= 70 ? " · " : "\n";
+			const text = `${modelName(t)}\n${extra}Input ${t.inputTokens} · Cache read ${t.cacheReadTokens} / write ${t.cacheWriteTokens}${sep}Cost ${money(t.costUsd, 4)}`;
+			lines.push(...wrapTextWithAnsi(theme.fg("muted", text), Math.max(1, width - 2)).map(line => "  " + line));
 		}
 	}
-	return lines;
+	return { lines, wide, anchors };
 }
 
 export async function openDashboard(
@@ -114,26 +173,39 @@ export async function openDashboard(
 ): Promise<void> {
 	let details = false;
 	await showReport(ctx, {
-		width: 116, maxRows: 22,
+		width: 114, maxRows: 22,
 		revision: () => history.turns,
 		title() {
 			const n = history.turns.length;
-			const state = `metrics ${prefs.enabled ? "on" : "off"} · persist ${prefs.persist ? "on" : "off"}`;
-			return `Model Speed & Latency · ${n} turn${n === 1 ? "" : "s"} · ${state}`;
+			const state = !prefs.enabled ? "Paused" : prefs.persist ? "Recording" : "Memory only";
+			return `Performance · ${n} turn${n === 1 ? "" : "s"} · ${state}`;
 		},
 		rows(theme, width) {
 			const { turns } = history;
-			if (!turns.length) return [prefs.enabled ? "No assistant requests recorded yet." : "Collection off. Use /metrics on to start."];
-			const layout = Math.max(16, width);
-			return [
-				...summaryRows(turns, theme, layout),
-				theme.fg("border", "─".repeat(width)),
-				...recentRows(turns, theme, layout, details),
+			const pad = width >= 62 ? " " : "";
+			const inner = Math.max(16, width - pad.length * 2);
+			if (!turns.length) return [
+				pad + theme.bold("No assistant requests recorded yet."),
+				...wrapTextWithAnsi(theme.fg("muted", prefs.enabled ? "Send a prompt to measure latency and speed." : "Use /metrics on to start collecting."), inner).map(s => pad + s),
 			];
+			const rule = theme.fg("borderMuted", "─".repeat(inner));
+			const rows = [...trends(turns, theme, inner), rule];
+			const headers: { index: number; end: number }[] = [];
+			const append = (section: { lines: string[]; wide: boolean }) => {
+				if (section.wide) headers.push({ index: rows.length + 1, end: rows.length + section.lines.length });
+				rows.push(...section.lines);
+			};
+			const ambiguous = ambiguousModels(turns);
+			append(summaryRows(turns, theme, inner, ambiguous));
+			rows.push(rule);
+			const recent = recentRows(turns, theme, inner, ambiguous, details);
+			const anchors = recent.anchors.map(i => rows.length + i);
+			append(recent);
+			return { rows: rows.map(line => pad + line), headers, anchors };
 		},
 		actions: [
+			{ key: "d", label: "details", run() { details = !details; } },
 			{ key: "c", label: "clear view", run: clear },
-			{ key: "d", label: "token details", run() { details = !details; } },
 		],
 	});
 }

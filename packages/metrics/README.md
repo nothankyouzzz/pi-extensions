@@ -13,9 +13,13 @@ From the [built workspace](../../README.md), run `pi install ./packages/metrics`
 | `/metrics clear` | Reset the in-memory view, estimates and in-flight measurement. Never delete saved entries. |
 | `/metrics persist on`, `persist off` | Opt into or out of recording future samples in the Pi session. No backfill. |
 
-`/perf` accepts the same arguments. In the dashboard, use **↑/↓** or **k/j** to scroll, **PgUp/PgDn** to page, **d** for input tokens, cache reads/writes and USD cost, **c** to clear the view, and **q**, **Esc** or **Enter** to close.
+`/perf` accepts the same arguments. In the dashboard, use **↑/↓**, **k/j** or the wheel to scroll, **PgUp/PgDn** to page, **Home/End** to jump, **d** for input tokens, cache reads/writes and USD cost, **c** to clear the view, and **q**, **Esc** or **Enter** to close.
 
 ## Reading the numbers
+
+The top section shows the latest request. When there is room, two miniature charts show up to 24 samples for the **same provider and model**, oldest to newest. Each chart scales from zero to its own maximum. A dot marks a missing measurement or failed request. The comparison bars below use the fastest median decode rate as their reference.
+
+The request table shows newest entries first. Column headings stay visible when you scroll. On narrower terminals use **d** for the full model ID, headers, TTFA, end-to-end rate and reasoning counts.
 
 - Time starts just before the provider request, or at turn start if that hook is unavailable. **Headers** is the last observed HTTP response time, including any retries. Not all transports expose it.
 - **TTFT** ends at the first nonempty thinking, text or tool-call delta, or tool-call start. **TTFA** excludes thinking. **Total** ends at the assistant message, before tool execution.

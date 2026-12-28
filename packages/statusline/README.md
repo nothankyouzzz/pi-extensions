@@ -11,11 +11,13 @@ From the [built workspace](../../README.md), run `pi install ./packages/statusli
 
 ## Arrange the footer
 
-Open **`/statusline`**. The preview uses your actual session, terminal width and live extension statuses. A dash in the component list means the value is currently unavailable. The footer skips missing fields, separators and empty rows without deleting your choices.
+Open **`/statusline`**. The preview uses your session and live extension statuses at the column width shown. Each row lists its left and right components in display order. Hidden components appear below the layout. Dimmed names have no live value; select one to see its current status. The footer skips missing values, separators and empty rows without deleting your choices.
+
+The footer uses Pi’s dim foreground, even for values styled by other extensions. Only the context gauge changes color: warning above 70%, error above 90%.
 
 | Key | Action |
 | --- | --- |
-| ↑ / ↓ or k / j | Select a setting or component. PgUp / PgDn move by a page. |
+| ↑ / ↓ or k / j | Select a setting or component in layout order. PgUp / PgDn move by a page. You can also click or use the wheel. |
 | ← / → | Change the preset, row count or separator, or reorder a component on its side. |
 | Space | Show or hide the selected component. |
 | Tab / Shift+Tab | Move between left and right sides of each row. |

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { getAgentDir, type ExtensionAPI, type ExtensionCommandContext, type RegisteredCommand, type SessionEntry } from "@earendil-works/pi-coding-agent";
-import type { Component } from "@earendil-works/pi-tui";
+import { stripTerminalSequences, type Component } from "@earendil-works/pi-tui";
 import { assertFits } from "../../../test-utils/tui.ts";
 import metrics from "../src/index.ts";
 import { legacy, message, saved } from "./fixtures.ts";
@@ -243,6 +243,47 @@ for (const mode of ["print", "json", "rpc", "worker"]) {
 		assert.equal(existsSync(h.path), false);
 	});
 }
+
+test("only ambiguous models need their provider in a narrow table; saved labels cannot recolor rows", async t => {
+	const h = harness(t);
+	for (const provider of ["one", "two"]) h.branch.push(saved({ ...legacy, provider, model: "same" }));
+	h.branch.push(saved({ ...legacy, provider: "a-very-long-provider-name", model: "\x1b[31munique-model\x1b[39m" }));
+	h.emit("session_start");
+	await h.command("", "perf");
+	const table = h.render(80).join("\n");
+	assert.doesNotMatch(table, /\x1b\[31m/);
+	const summary = stripTerminalSequences(table).split("Recent Requests")[0];
+	assert.match(summary, /one\/same.+\n.*two\/same.+\n.*unique-model/);
+});
+
+test("performance charts follow only the latest model, and request headings stay visible when scrolling", async t => {
+	const h = harness(t);
+	for (let i = 0; i < 50; i++) h.branch.push(saved({
+		...legacy, provider: i % 2 ? "two" : "one", model: "same", timestamp: legacy.timestamp + i * 1000,
+		decodeTps: i === 47 ? 100 : 30, ttftMs: i === 47 ? 2200 : 800,
+	}));
+	h.emit("session_start");
+	await h.command("", "perf");
+	const draw = () => h.render(114).map(stripTerminalSequences);
+	const rows = draw();
+	assert.match(rows[1], /Latest +two\/same/);
+	assert.match(rows[2], /First token +800ms.+█▄ +Decode +30\.0 t\/s.+█▃/);
+	assert.match(rows.join("\n"), /one\/same/);
+	h.key("\x1b[6~");
+	const paged = draw();
+	assert.match(paged[1], /Time +Model +Effort/);
+	const time = paged[2].match(/\d\d:\d\d:\d\d/)![0];
+	h.key("d");
+	const detailed = draw();
+	assert.match(detailed[1], /Time +Model +Effort/);
+	assert.ok(detailed[2].includes(time));
+	assert.match(detailed.join("\n"), /Cache read 34/);
+	h.key("d");
+	assert.deepEqual(draw(), paged);
+	h.key("\x1b[H");
+	assert.deepEqual(draw(), rows);
+	for (let width = 1; width <= 118; width++) assertFits(h.render(width), width, 22);
+});
 
 test("overlay stays within narrow widths, scrolls, exposes token splits, clears and closes", async t => {
 	const h = harness(t);
