@@ -16,7 +16,7 @@ const cli = fileURLToPath(new URL("./bundle/cli.js", import.meta.resolve("@earen
 const packed = process.argv[2];
 const plugins = ["openai", "metrics", "statusline", "clipboard-images", "session-cwd",
 	"ask-question", "btw", "context", "subagent", "swarm", "activity", "doctor", "history", "jobs", "diff", "tasks",
-	"drafts", "goal", "plan", "rewind", "permissions", "actions", "memory"];
+	"drafts", "goal", "plan", "rewind", "permissions", "actions", "memory", "settings"];
 const env = {
 	HOME: dir, PI_CODING_AGENT_DIR: agent, PI_TEST_LOG: log, PI_OFFLINE: "1",
 	PI_SKIP_VERSION_CHECK: "1", PI_WORKTREE_ROOT: join(dir, "worktrees"),
@@ -88,12 +88,19 @@ try {
 	for (const tool of ["ask_question", "invoke_subagent", "swarm", "pi_diagnostics"]) assert.ok(started.tools.includes(tool), tool);
 	for (const tool of ["memory_propose", "history_search_sessions"]) assert.ok(!started.tools.includes(tool), tool);
 	await tool("ask_question", { questions: [{ question: "Offline?", options: [{ label: "Yes" }, { label: "No" }] }] });
-	const diagnosis = await tool("pi_diagnostics", { names: ["/history", "context_search", "/metrics", "memory_propose"] });
+	const diagnosis = await tool("pi_diagnostics", { names: ["/history", "context_search", "/metrics", "memory_propose", "/prefs"] });
 	assert.match(diagnosis, /\/history: registered \(extension\)/);
 	assert.match(diagnosis, /context_search: registered, active/);
 	assert.match(diagnosis, /\/metrics: registered \(extension\)/);
 	assert.match(diagnosis, /memory_propose: registered, inactive/);
+	assert.match(diagnosis, /\/prefs: registered \(extension\)/);
 	console.log("Real Pi: Doctor distinguishes registered and active capabilities without enabling tools.");
+	const usage = JSON.parse(await tool("context_usage", {}));
+	assert.equal(usage.limit, 128000);
+	assert.ok(usage.used > 0 && usage.free === usage.limit - usage.used);
+	await tool("context_checkpoint", { action: "save", objective: "Verify offline", next: "Inspect side chat" });
+	assert.equal(JSON.parse(await tool("context_checkpoint", { action: "read" })).next, "Inspect side chat");
+	console.log("Real Pi: model-aware budget and branch-local checkpoint round trip passed.");
 	const beforeSide = await rpc({ type: "get_messages" });
 	const cursor = events.length;
 	await rpc({ type: "prompt", message: "/btw What just happened?" });
@@ -151,11 +158,22 @@ try {
 	assert.ok(member.offered.includes("post_message") && !member.offered.includes("invoke_subagent"));
 	const posted = await until(() => trace().find(t => t.kind === "swarm" && t.tool === "post_message"), "worker to board");
 	assert.ok(!posted.failed, posted.text);
-	await tool("swarm_wait", { timeout_ms: 10000 });
-	assert.match(await tool("read_board", {}), /shared ping/);
+	const settled = JSON.parse(await tool("swarm_wait", { timeout_ms: 10000 }));
+	const summary = settled.workers.find(w => w.name === "reader");
+	assert.match(summary.result, /^Checks passed/);
+	assert.ok(summary.result.length <= 96);
+	const report = JSON.parse(await tool("read_board", { id: summary.report }));
+	assert.equal(report.messages.length, 1);
+	assert.match(report.messages[0].message, /End of retained report\.$/);
+	console.log("Real Pi: short Swarm preview and exact retained report retrieval passed.");
+	const board = JSON.parse(await tool("read_board", { since: 0, limit: 1 }));
+	const ping = board.messages.find(m => m.message.includes("shared ping"));
+	assert.ok(ping);
+	assert.deepEqual(JSON.parse(await tool("read_board", { id: ping.id })).messages, [ping]);
 	assert.match(await tool("task_get", { id: "t1" }), /@reader/);
-	assert.match(await tool("task_list", { status: "completed" }), /Check package/);
-	assert.ok(!member.offered.some(t => ["task_create", "task_update", "monitor_start", "context_search"].includes(t)));
+	assert.doesNotMatch(await tool("task_list", {}), /Check package/);
+	assert.match(await tool("task_list", { status: "completed", archived: true }), /Check package/);
+	assert.ok(!member.offered.some(t => ["task_create", "task_update", "task_archive", "monitor_start", "context_search", "context_usage", "context_checkpoint", "context_compact"].includes(t)));
 	console.log("Real Pi: active-branch recall and restricted worker claim/completion passed.");
 	await tool("swarm", { action: "model", name: "reader", model: "fixture/one" });
 	await tool("post_message", { message: "@reader respond again" });

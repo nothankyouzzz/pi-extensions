@@ -2,6 +2,19 @@
 
 [README](README.md) covers installation and commands. **Implemented** means working in the source checkout, not necessarily pushed to GitHub or published to npm.
 
+## Implemented · Extension preferences
+
+[Settings](packages/settings) discovers rows from loaded providers without changing core `/settings`. [Panel tests](packages/settings/test/hub.test.ts) cover search, confirmation and reset; [Context tests](packages/context/test/continuity.test.ts) distinguish runtime consent from persistent policy.
+
+## Implemented · Phase 4 · Long sessions
+
+| Feature | Observable behavior | Evidence |
+| --- | --- | --- |
+| TASKS-2 | An all-done batch disappears from the live list, including on legacy session replay. Inspect or reopen it without breaking dependencies. | [Task lifecycle](packages/tasks/test/extension.test.ts) |
+| CONTEXT-2 | Ask for the current model budget, save a scoped checkpoint and receive threshold hints. Confirmed early compaction only runs at an idle boundary. | [Pressure and consent](packages/context/test/continuity.test.ts), [real Pi run](packages/context/test/session.test.ts) |
+| HIST-2 | Page literal matches and jump directly to a long message's relevant passage. | [Search and point reads](packages/history/test/extension.test.ts) |
+| SWARM-2 | Read one-line worker previews, then request the actual board entry by ID. | [Board tests](packages/swarm/test/board.test.ts), [worker waits](packages/swarm/test/swarm.test.ts) |
+
 ## Implemented · Phase 3 · Review and polish
 
 | Priority | What changed | Evidence |

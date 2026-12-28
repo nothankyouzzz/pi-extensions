@@ -5,6 +5,10 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DefaultResourceLoader, SettingsManager } from "@earendil-works/pi-coding-agent";
 
+const excessSubscriptions = [];
+process.on("warning", warning => {
+	if (warning.name === "MaxListenersExceededWarning" && String(warning).includes("pi.settings.")) excessSubscriptions.push(warning);
+});
 const read = path => JSON.parse(readFileSync(path, "utf8"));
 const packages = readdirSync("packages", { withFileTypes: true })
 	.filter(dir => dir.isDirectory()).map(dir => read(`packages/${dir.name}/package.json`));
@@ -82,8 +86,8 @@ try {
 	writeFileSync(manifest, JSON.stringify(previous));
 	const legacy = await load(warm.filter(path => read(join(path, "package.json")).pi),
 		["batch", "review-change", "simplify", "verify"]);
-	for (const ext of ["history", "metrics", "statusline", "doctor"]) assert.ok(legacy.extensions.some(e => e.commands.has(ext)), ext);
-	for (const name of ["context_search", "context_read", "context_stats"]) {
+	for (const ext of ["history", "metrics", "statusline", "doctor", "prefs"]) assert.ok(legacy.extensions.some(e => e.commands.has(ext)), ext);
+	for (const name of ["context_search", "context_read", "context_stats", "context_usage", "context_checkpoint", "context_compact", "task_archive"]) {
 		assert.ok(legacy.extensions.some(e => e.tools.has(name)), name);
 	}
 	assert.ok(legacy.extensions.some(e => e.commands.has("metrics") && e.handlers.has("message_update")));
@@ -115,13 +119,14 @@ try {
 	assert.ok(filtered.extensions.some(ext => ext.commands.has("swarm")));
 	const { extensions, runtime } = await load(resources, ["batch", "review-change", "simplify", "verify"]);
 	assert.equal(extensions.length, packages.filter(p => p.pi?.extensions?.length).length);
-	for (const command of ["cd", "usage", "statusline", "metrics", "perf", "btw", "context", "subagents", "swarm",
+	for (const command of ["cd", "usage", "statusline", "metrics", "perf", "prefs", "btw", "context", "checkpoint", "subagents", "swarm",
 		"actions", "permissions", "memory", "insights", "recall",
 		"doctor", "activity", "tasks", "jobs", "loop", "diff", "history", "sessions", "recap", "drafts", "plan", "goal", "rewind"]) {
 		assert.equal(extensions.filter(ext => ext.commands.has(command)).length, 1, command);
 	}
 	for (const tool of ["ask_question", "define_subagent", "invoke_subagent", "manage_subagents", "send_message",
 		"swarm", "post_message", "read_board", "swarm_wait", "activity_list", "pi_diagnostics", "context_search", "context_read", "context_stats",
+		"context_usage", "context_checkpoint", "context_compact", "task_archive",
 		"task_create", "task_update", "task_list", "task_get", "change_summary", "present_plan", "goal_report",
 		"monitor_start", "monitor_read", "monitor_list", "monitor_stop"]) {
 		assert.equal(extensions.filter(ext => ext.tools.has(tool)).length, 1, tool);
@@ -136,6 +141,8 @@ try {
 	assert.ok(extensions.some(ext => ext.commands.has("metrics") && ext.handlers.has("message_update")));
 	assert.deepEqual(runtime.pendingNativeProviderRegistrations.map(r => r.provider.id).sort(), ["openai", "openai-codex"]);
 	assert.ok(extensions.some(ext => ext.handlers.has("input") && !ext.commands.has("usage")));
+	await new Promise(resolve => setImmediate(resolve));
+	assert.deepEqual(excessSubscriptions, [], "settings discovery must stay under the default listener budget");
 	console.log(`Loaded ${extensions.length} extensions and 4 skills from ${packages.length} offline tarballs.`);
 	execFileSync(process.execPath, ["scripts/exercise.mjs", dir], { stdio: "inherit", timeout: 120000 });
 } finally {

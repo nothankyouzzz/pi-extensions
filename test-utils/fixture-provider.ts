@@ -82,7 +82,9 @@ export default function fixture(pi: ExtensionAPI) {
 					stream.push({ type: "toolcall_delta", contentIndex: 0, delta: JSON.stringify(call.args), partial: out });
 					stream.push({ type: "toolcall_end", contentIndex: 0, toolCall, partial: out });
 				} else {
-					const text = verdict ?? `Done (${kind}/${model.id})`;
+					const report = kind === "swarm" && last?.role === "toolResult" && last.toolName === "post_message";
+					const text = report ? "Checks passed.\n" + "Detailed evidence. ".repeat(100) + "End of retained report."
+						: verdict ?? `Done (${kind}/${model.id})`;
 					out.content.push({ type: "text", text });
 					stream.push({ type: "text_start", contentIndex: 0, partial: out });
 					stream.push({ type: "text_delta", contentIndex: 0, delta: text, partial: out });
