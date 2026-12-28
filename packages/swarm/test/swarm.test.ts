@@ -3,6 +3,30 @@ import test from "node:test";
 import { coordinator } from "../src/board.ts";
 import { fixture, launch } from "./fixture.ts";
 
+test("quiet completion keeps board results while preserving alerts and failures", async () => {
+	const { swarm, add, settle, notices } = fixture(false);
+	await add("editor");
+	settle("editor", "Quiet result");
+	assert.equal(notices.length, 0);
+	assert.equal(swarm.board.history[0].message, "Quiet result");
+	await add("other");
+	await swarm.post("other", { message: "@coordinator blocked" });
+	settle("other", "", "Failed");
+	assert.deepEqual(notices.map(e => e.kind), ["post", "failure"]);
+});
+
+test("worker waits and status use small previews with an exact public board reference", async () => {
+	const { swarm, add, settle } = fixture();
+	await add("editor");
+	const report = "Passed\n" + "结果".repeat(900) + "\nfull details";
+	const waiting = swarm.wait({ name: "editor" });
+	settle("editor", report);
+	const snapshot = swarm.status("editor").workers[0];
+	assert.ok(snapshot.result && snapshot.result.length <= 96);
+	assert.doesNotMatch(JSON.stringify(await waiting), /full details/);
+	assert.equal(swarm.board.read(coordinator, { id: snapshot.report }).messages[0].message, report);
+});
+
 test("batch reserves unique names and sends disjoint tasks to parallel worktrees", async () => {
 	const { swarm, started, opened } = fixture();
 	const request = { action: "add", name: "review", brief: "Read only", tasks: ["Audit styles", "Check tests"], workspace: "branch" } as const;

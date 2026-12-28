@@ -21,9 +21,10 @@ export interface TeamOptions {
 	pool(options: PoolOptions): Pool;
 	workspace: typeof openWorkspace;
 	profiles: Map<string, Profile>;
-	root(): { cwd: string; tools: Set<string>; sessionFile?: string; select(requested?: string, template?: string): { model: string; thinking?: string } };
+	root(): { cwd: string; workspace?(): Invocation["workspace"]; tools: Set<string>; sessionFile?: string; select(requested?: string, template?: string): { model: string; thinking?: string } };
 	persist(definition: Definition): void;
 	announce(id: string, role: string, message: string): void;
+	notifyCompletion?(): boolean;
 	warn(text: string): void;
 	/** Resolve explicitly selected IDs from the host's own active branch. */
 	context?(ids: readonly string[]): string;
@@ -166,6 +167,7 @@ export class Team {
 			throw new Error("Nested workers must inherit their caller's model.");
 		}
 		const { model, thinking } = caller ?? root.select(args.model, profile.model);
+		if (!caller && !args.workspace && root.workspace) args = { ...args, workspace: root.workspace() };
 		const available = caller ? new Set(caller.tools.filter(t => root.tools.has(t))) : root.tools;
 		const access = loadout(profile, available, depth < maxDepth);
 
@@ -309,6 +311,9 @@ export class Team {
 	private settled(info: WorkerInfo) {
 		const m = this.members.get(info.id);
 		if (!m || m.stopping || m.reported || m.waiting || m.launching || this.closing) return;
+		// Nested workers must still return to their parent. Leave quiet top-level
+		// results unread so an explicit wait can collect them exactly once.
+		if (!m.parent && !info.error && this.options.notifyCompletion?.() === false) return;
 		m.reported = true;
 		const text = info.error ? `Worker failed: ${info.error}` : info.text.trim() || "Completed without a text reply.";
 		void this.deliver(m, m.parent, excerpt(text)).catch(error => {

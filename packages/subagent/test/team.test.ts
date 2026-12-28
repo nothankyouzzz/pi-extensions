@@ -7,6 +7,18 @@ const manage = "manage_subagents";
 const send = "send_message";
 const define = "define_subagent";
 
+test("quiet completion keeps the result for an explicit wait, without suppressing failures", async () => {
+	const { team, pool, replies } = setup({ notifyCompletion: () => false });
+	await team.request(invoke, { ...task, count: 2 });
+	const [a, b] = pool.starts;
+	pool.settle(a.id, "Quiet result");
+	pool.settle(b.id, "", "offline");
+	assert.deepEqual(replies, ["Worker failed: offline"]);
+	assert.match(JSON.stringify(await team.request(manage, { action: "wait" })), /Quiet result/);
+	assert.doesNotMatch(JSON.stringify(await team.request(manage, { action: "wait" })), /Quiet result/);
+	await team.close();
+});
+
 test("launch and warm delivery keep the same identities; an explicit reply replaces the final", async () => {
 	const { team, pool, replies } = setup();
 	await team.request(invoke, { ...task, count: 2, workspace: "share", fork: true });

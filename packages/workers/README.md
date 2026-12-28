@@ -4,11 +4,13 @@ A Node 24 library for Pi extensions that run local workers. It is not a Pi exten
 
 ## Default model
 
-For both `invoke_subagent` and `swarm add`, create `workers.json` in Pi's **user agent directory** (usually `~/.pi/agent`). Example:
+Use `/prefs workers` to choose defaults for both hosts. Alternatively, create `workers.json` in Pi's **user agent directory** (usually `~/.pi/agent`). Example:
 
 ```json
 { "defaultModel": "provider/model-id", "defaultThinkingLevel": "high" }
 ```
+
+`defaultWorkspace` optionally selects `inherit`, `branch` or `share` for new top-level workers without an explicit workspace. Nested workers continue to use their parent’s directory by default. The `Template` model choice removes the model pin; the `Automatic` effort choice removes the effort pin. Resetting the last preference removes the now-empty defaults file.
 
 Use a model listed by `pi --list-models`. A full provider/model ID avoids ambiguity. Each top-level launch resolves the first applicable choice:
 

@@ -1,7 +1,7 @@
 import type { PoolOptions, WorkerInfo, WorkerPool } from "@nothankyouzzz/pi-workers";
 import type { openWorkspace, Workspace } from "@nothankyouzzz/pi-workers/workspace";
 import { Value } from "typebox/value";
-import { Board, clip, coordinator, type Entry, general, key } from "./board.ts";
+import { Board, coordinator, type Entry, general, key, preview } from "./board.ts";
 import { resolveModelId } from "@nothankyouzzz/pi-workers/extension";
 import { assignments, instructions, type Launch } from "./launch.ts";
 import { type Management, type Post, postSchema, readSchema, type Wait, workerSchema } from "./schema.ts";
@@ -13,6 +13,8 @@ interface Services {
 	open: typeof openWorkspace;
 	extension: string;
 	notify(entry: Entry): void;
+	previewLength?(): number;
+	notifyCompletion?(): boolean;
 	resetInbox(): void;
 	warn(text: string): void;
 }
@@ -114,7 +116,7 @@ export class Swarm {
 		return {
 			name: m.name, title: m.title, state, model: m.model, cwd: m.workspace?.cwd, branch: m.workspace?.branch,
 			channels: this.board.subscriptions(m.name), pending: m.inbox.length, report: m.result?.id,
-			result: m.result && clip(m.result.message, 700),
+			result: m.result && preview(m.result, this.services.previewLength?.()),
 		};
 	}
 
@@ -229,7 +231,7 @@ export class Swarm {
 				name, brief, title: input.title, model: launch.model, tools: launch.tools, run: { notify: true },
 				tasks: input.share_tasks && launch.shared ? { ids: [...input.share_tasks], access: launch.shared } : undefined,
 				inbox: [], peerWakes: 0, cursor: this.board.latest,
-				opening: Promise.resolve().then(() => this.services.open(launch.cwd, input.workspace ?? "inherit", name)),
+				opening: Promise.resolve().then(() => this.services.open(launch.cwd, input.workspace ?? launch.workspace ?? "inherit", name)),
 			};
 			this.members.set(name, m);
 			for (const channel of channels) this.board.manage(name, { action: "channel", op: "subscribe", channel });
@@ -375,7 +377,7 @@ export class Swarm {
 		m.result = repeat ? last : this.board.append(m.name, general, text, [], kind);
 		if (kind === "failure") m.inbox = [];
 		else void this.dispatch(m);
-		this.publish(m.result, notify || kind === "failure");
+		this.publish(m.result, kind === "failure" || !!notify && this.services.notifyCompletion?.() !== false);
 	}
 
 	wait(input: Wait, signal?: AbortSignal) {
@@ -403,7 +405,7 @@ export class Swarm {
 			const abort = () => { remove(); reject(signal?.reason); };
 			const finish = (reason: string, message?: Entry) => {
 				remove();
-				resolve(board ? { reason, ...read() } : { reason, message, workers: members.map(m => this.snapshot(m)) });
+				resolve(board ? { reason, ...read() } : { reason, message: message && { ...message, message: preview(message, this.services.previewLength?.()) }, workers: members.map(m => this.snapshot(m)) });
 			};
 			const check = (entry?: Entry) => {
 				if (this.closed || this.closing) { remove(); resolve(ended()); return false; }

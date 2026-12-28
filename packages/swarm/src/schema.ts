@@ -56,6 +56,7 @@ export const postSchema = Type.Object({
 }, strict);
 
 export const readSchema = Type.Object({
+	id: Type.Optional(Type.Integer({ minimum: 1, description: "Exact board entry ID within this team. Use alone." })),
 	channel, since,
 	limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50 })),
 	author: Type.Optional(id),

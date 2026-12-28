@@ -1,8 +1,8 @@
 import { getAgentDir, truncateHead, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { offerActivityPanel } from "@nothankyouzzz/pi-contracts/activity";
 import { isWorker } from "@nothankyouzzz/pi-contracts";
-import { plainLine } from "@nothankyouzzz/pi-kit/extension";
-import { callHost, WorkerPool, bindWorkerScope, interactivePool, selectedContext, openWorkspace, workerInbox, workerModel } from "@nothankyouzzz/pi-workers/extension";
+import { choices, offerSettings, onOff, plainLine } from "@nothankyouzzz/pi-kit/extension";
+import { callHost, WorkerPool, bindWorkerScope, interactivePool, selectedContext, openWorkspace, workerInbox, workerModel, workerWorkspace, offerWorkerSettings } from "@nothankyouzzz/pi-workers/extension";
 import { Value } from "typebox/value";
 import { availableTools, profiles } from "./profiles.ts";
 import { define, tools } from "./protocol.ts";
@@ -38,6 +38,12 @@ export function bindWorker(pi: ExtensionAPI, env: NodeJS.ProcessEnv, request = c
 }
 
 export function bindHost(pi: ExtensionAPI, deps: Pick<TeamOptions, "pool" | "workspace"> & { agentDir(): string }) {
+	offerWorkerSettings(pi, deps.agentDir);
+	const prefs = choices("subagents", { completion: onOff }, deps.agentDir());
+	offerSettings(pi, { id: "subagents", category: "workers", items: () => [
+		prefs.item("completion", "Subagent completion notices", "When off, use manage_subagents wait for results. Errors and direct messages are still delivered.",
+			value => value === "On" ? "Completed subagents can wake an idle coordinator and use model tokens." : undefined),
+	] });
 	const inbox = workerInbox(pi, message);
 	let team: Team | undefined;
 	const shutdown = async () => {
@@ -58,12 +64,14 @@ export function bindHost(pi: ExtensionAPI, deps: Pick<TeamOptions, "pool" | "wor
 		}
 		team = new Team({
 			workspace: deps.workspace, profiles: types, warn,
+			notifyCompletion: () => prefs.get("completion") === "On",
 			context: ids => selectedContext(ctx.sessionManager, ids),
 			pool: options => deps.pool(interactivePool(pi, ctx, "subagents", options)),
 			root: () => {
 				if (!ctx.isProjectTrusted()) throw new Error("Review the project and use /trust in Pi before starting subagents.");
 				return {
 					cwd: ctx.cwd, sessionFile: ctx.sessionManager.getSessionFile(), tools: availableTools(pi),
+					workspace: () => workerWorkspace(deps.agentDir()),
 					select: (requested, template) => workerModel(ctx, deps.agentDir(), requested, template),
 				};
 			},

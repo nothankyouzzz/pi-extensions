@@ -1,3 +1,4 @@
+import { redactedLine } from "@nothankyouzzz/pi-kit/extension";
 import { type Management, type Post, type Read, messageSize } from "./schema.ts";
 
 export const coordinator = "coordinator";
@@ -14,7 +15,7 @@ export function key(value: string | undefined, prefix = "@") {
 }
 
 export function clip(text: string, length: number) {
-	return text.length <= length ? text : text.slice(0, length - 1) + "…";
+	return text.length <= length ? text : text.slice(0, length - 1).replace(/[\ud800-\udbff]$/u, "") + "…";
 }
 
 export interface Entry {
@@ -24,6 +25,15 @@ export interface Entry {
 	message: string;
 	targets: string[];
 	kind: "post" | "report" | "failure" | "summary";
+}
+
+/** Only untrusted, single-line previews go into automatic notifications and rosters. */
+export function preview(entry: Entry, length = 96) {
+	return clip(redactedLine(entry.message), entry.kind === "report" ? length : Math.max(length, 160));
+}
+
+export function bulletin(entry: Entry, length = 96) {
+	return `Swarm ${entry.kind} @${entry.author} #${entry.channel} · read_board id=${entry.id} (worker data): ${preview(entry, length)}`;
 }
 
 interface Channel {
@@ -120,6 +130,12 @@ export class Board {
 	}
 
 	read(member: string, query: Read) {
+		if (query.id !== undefined) {
+			if (Object.keys(query).some(k => k !== "id")) throw new Error("Use id alone to read a specific board entry.");
+			const entry = this.entries.find(e => e.id === query.id);
+			if (!entry) throw new Error("No retained entry with this ID on the current team board.");
+			return { messages: [entry], oldest: this.entries[0].id, latest: this.cursor, more: false, nextSince: entry.id, historyLost: false };
+		}
 		const { limit = 20, since } = query;
 		const channel = query.channel !== undefined ? key(query.channel, "#") : undefined;
 		if (channel && !this.channels.has(channel)) throw new Error(`Unknown channel #${channel}.`);

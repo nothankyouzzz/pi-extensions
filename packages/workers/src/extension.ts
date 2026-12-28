@@ -5,7 +5,7 @@ export { callHost, WorkerPool } from "./index.ts";
 export { bindWorkerScope, trackActivity, interactivePool } from "./binding.ts";
 export { workerInbox } from "./inbox.ts";
 export { selectedContext } from "./handoff.ts";
-export { available, resolveModelId, workerModel } from "./launch.ts";
+export { available, resolveModelId, workerModel, offerWorkerSettings, workerWorkspace } from "./launch.ts";
 export { readProfile, readers, writers } from "./profile.ts";
 export { openWorkspace } from "./workspace.ts";
 export { isBusy } from "./types.ts";

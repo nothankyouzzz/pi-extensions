@@ -1,6 +1,9 @@
+import { rmSync } from "node:fs";
 import { join } from "node:path";
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { readPreferencesFile } from "@nothankyouzzz/pi-contracts/preferences";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { offerSettings } from "@nothankyouzzz/pi-kit/extension";
+import type { WorkspaceMode } from "./workspace.ts";
+import { readPreferencesFile, writePreferencesFile } from "@nothankyouzzz/pi-contracts/preferences";
 import { record } from "./types.ts";
 
 const fullId = (model: { provider: string; id: string }) => model.provider + "/" + model.id;
@@ -26,24 +29,63 @@ export function isThinkingLevel(value: unknown): value is typeof thinkingLevels[
 
 type Context = Pick<ExtensionContext, "model" | "modelRegistry" | "scopedModels" | "thinkingLevel">;
 
-function defaults(agentDir: string) {
+type Defaults = { defaultModel?: string; defaultThinkingLevel?: typeof thinkingLevels[number]; defaultWorkspace?: WorkspaceMode };
+const spaces = ["inherit", "share", "branch"] as const;
+
+function defaults(agentDir: string): Defaults | undefined {
 	const path = join(agentDir, "workers.json");
 	try {
 		const value = readPreferencesFile(path);
 		if (value === undefined) return;
-		if (!record(value) || typeof value.defaultModel !== "string" || !/^[^\s\x00-\x1f]+$/.test(value.defaultModel)) {
+		if (!record(value) || !Object.keys(value).length) throw new Error("Expected worker defaults.");
+		const unknown = Object.keys(value).find(key => !["defaultModel", "defaultThinkingLevel", "defaultWorkspace"].includes(key));
+		if (unknown) throw new Error(`Unknown setting: ${unknown}`);
+		const { defaultModel, defaultThinkingLevel, defaultWorkspace } = value;
+		if (defaultModel !== undefined && (typeof defaultModel !== "string" || !/^[^\s\x00-\x1f]+$/.test(defaultModel))) {
 			throw new Error("Expected a non-empty defaultModel.");
 		}
-		const unknown = Object.keys(value).find(key => key !== "defaultModel" && key !== "defaultThinkingLevel");
-		if (unknown) throw new Error(`Unknown setting: ${unknown}`);
-		const { defaultModel, defaultThinkingLevel } = value;
 		if (defaultThinkingLevel !== undefined && !isThinkingLevel(defaultThinkingLevel)) {
 			throw new Error("defaultThinkingLevel must be one of: " + thinkingLevels.join(", "));
 		}
-		return { defaultModel, defaultThinkingLevel };
+		if (defaultWorkspace !== undefined && !spaces.some(s => s === defaultWorkspace)) throw new Error("Unknown defaultWorkspace.");
+		return value as Defaults;
 	} catch (error) {
 		throw new Error(`Check ${path}: ${error instanceof Error ? error.message : String(error)}`);
 	}
+}
+
+export function workerWorkspace(agentDir: string) {
+	return defaults(agentDir)?.defaultWorkspace ?? "inherit";
+}
+
+export function offerWorkerSettings(pi: ExtensionAPI, directory: () => string) {
+	offerSettings(pi, { id: "workers", category: "workers", items(ctx) {
+		const dir = directory(), file = join(dir, "workers.json");
+		const current = defaults(dir) ?? {};
+		const models = [...new Set(available(ctx))].sort();
+		function item(key: keyof Defaults, label: string, description: string, fallback: string, values: readonly string[]) {
+			return {
+				key, label, description, fallback, values, value: current[key] ?? fallback,
+				confirm: (value: string) => key === "defaultWorkspace"
+					? value === "inherit" ? "New workers will share your working directory by default." : undefined
+					: "This changes the model or reasoning budget of future delegated requests. Their cost may change.",
+				apply(value: string) {
+					if (!values.includes(value)) throw new Error("Unknown worker preference.");
+					const next = defaults(dir) ?? {};
+					if (next[key] !== current[key]) throw new Error("Worker preferences changed.");
+					if (value === fallback) delete next[key];
+					else Object.assign(next, { [key]: value });
+					if (Object.keys(next).length) writePreferencesFile(file, next);
+					else rmSync(file, { force: true });
+				},
+			};
+		}
+		return [
+			item("defaultModel", "Worker model", "Shared by Subagent and Swarm. Template uses the profile model or inherits the coordinator.", "Template", ["Template", "inherit", ...models]),
+			item("defaultThinkingLevel", "Worker thinking", "Default effort for new workers. Model scope pins take precedence.", "Automatic", ["Automatic", ...thinkingLevels]),
+			item("defaultWorkspace", "Worker workspace", "Top-level launches only. Share copies tracked edits to a worktree; branch starts at HEAD.", "inherit", spaces),
+		];
+	} });
 }
 
 /** Read once per top-level launch. A malformed or unavailable budget choice must

@@ -6,7 +6,7 @@ import { Swarm } from "../src/swarm.ts";
 
 export const launch: Launch = { cwd: "/fixture", model: "local/demo", tools: ["read", "swarm", "read_board", "post_message"] };
 
-export function fixture() {
+export function fixture(notifyCompletion = true) {
 	const live = new Map<string, WorkerInfo>();
 	const started: { config: WorkerOptions; task: string }[] = [];
 	const sent: { id: string; text: string }[] = [];
@@ -25,6 +25,7 @@ export function fixture() {
 	};
 	const swarm = new Swarm({
 		extension: "/fixture/src/index.ts",
+		notifyCompletion: () => notifyCompletion,
 		notify(e) { notices.push(e); pendingReports.push(e); },
 		resetInbox() { pendingReports.length = 0; },
 		warn: text => warnings.push(text),

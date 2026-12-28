@@ -3,9 +3,9 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { resolveModelId } from "../dist/models.js";
-import { workerModel } from "../dist/launch.js";
+import { offerWorkerSettings, workerWorkspace, workerModel } from "../dist/launch.js";
 
 function fixture(t: TestContext) {
 	const home = mkdtempSync(join(tmpdir(), "pi-worker-model-"));
@@ -42,6 +42,32 @@ test("respect session scope, provider identity and target thinking level", t => 
 	assert.throws(() => workerModel(scoped, home), /not available/);
 	assert.throws(() => resolveModelId(["third/second/small"], "second/small"), /not available/);
 });
+
+test("worker preferences retain independent workspace, template and effort defaults", t => {
+	const { home, ctx } = fixture(t);
+	const { pi, items } = provider();
+	offerWorkerSettings(pi, () => home);
+	const read = () => items().items(ctx as never);
+	read()[2].apply("branch", ctx as never);
+	assert.equal(workerWorkspace(home), "branch");
+	assert.equal(workerModel(ctx, home, undefined, "second/small").model, "second/small");
+	read()[1].apply("low", ctx as never);
+	read()[0].apply("first/large", ctx as never);
+	assert.deepEqual(workerModel(ctx, home), { model: "first/large", thinking: "low" });
+	read()[0].apply("Template", ctx as never);
+	assert.equal(workerWorkspace(home), "branch");
+	assert.equal(workerModel(ctx, home, undefined, "second/small").model, "second/small");
+	assert.throws(() => read()[2].apply("invalid", ctx as never));
+});
+
+function provider() {
+	type Source = import("@nothankyouzzz/pi-contracts/settings").SettingsProvider;
+	let source!: Source;
+	const pi = { events: { on(_name: string, handler: (offer: (s: Source) => void) => void) {
+		handler(s => { source = s; });
+	} } } as unknown as ExtensionAPI;
+	return { pi, items: () => source };
+}
 
 test("worker effort is independent of main effort, respects scope, and is read for every launch", t => {
 	const { ctx, small, home, write } = fixture(t);

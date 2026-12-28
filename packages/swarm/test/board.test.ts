@@ -1,6 +1,21 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { Board, coordinator, general } from "../src/board.ts";
+import { Board, bulletin, coordinator, general, preview } from "../src/board.ts";
+
+test("one-line notices are redacted; exact report retrieval neither substitutes nor leaks adjacent messages", () => {
+	const board = new Board();
+	const report = board.append("test", general, "OK\npassword=fake_value\n\x1b[31m" + "长".repeat(900) + "\nEND", [], "report");
+	board.append("other", general, "unrelated", [], "failure");
+	const notice = bulletin(report);
+	assert.match(notice, /read_board id=1 .*OK/);
+	assert.doesNotMatch(notice, /[\n\x1b]|fake_value|END/);
+	assert.ok(preview(report).length <= 96);
+	assert.deepEqual(board.read(coordinator, { id: 1 }).messages, [report]);
+	assert.match(report.message, /END$/);
+	assert.throws(() => board.read(coordinator, { id: 1, since: 0 }), /alone/);
+	for (let i = 0; i < 500; ++i) board.append("test", general, "new", [], "report");
+	assert.throws(() => board.read(coordinator, { id: 1 }), /retained/);
+});
 
 test("mentions and explicit targets resolve once; addresses and package paths are not requests", () => {
 	const board = new Board();
