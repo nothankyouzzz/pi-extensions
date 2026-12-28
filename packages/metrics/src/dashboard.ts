@@ -1,8 +1,7 @@
 import type { ExtensionCommandContext, Theme } from "@earendil-works/pi-coding-agent";
 import { visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
-import {
-	cell, duration, money, pair, relativeBar, showReport, plainLine as plain, table, tokens,
-} from "@nothankyouzzz/pi-kit/extension";
+import { cell, pair, relativeBar, showReport, plainLine as plain, table } from "@nothankyouzzz/pi-kit/extension";
+import { duration, money, tokens } from "@nothankyouzzz/pi-kit/format";
 import { failed, modelKey, type ModelIdentity, type Turn } from "./collector.ts";
 import { speed } from "./format.ts";
 import type { History } from "./history.ts";
