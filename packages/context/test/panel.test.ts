@@ -3,7 +3,7 @@ import { test, type TestContext } from "node:test";
 import type { ExtensionAPI, ExtensionCommandContext, RegisteredCommand } from "@earendil-works/pi-coding-agent";
 import { KeybindingsManager, stripTerminalSequences, TUI_KEYBINDINGS, type TuiMouseEvent } from "@earendil-works/pi-tui";
 import { assertFits, theme } from "../../../test-utils/tui.ts";
-import context from "../src/index.ts";
+import { registerInspector as context } from "../src/index.ts";
 import { inspect } from "../src/inspect.ts";
 import { createPanel } from "../src/panel.ts";
 import { pages, summary } from "../src/report.ts";

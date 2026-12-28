@@ -17,7 +17,7 @@ From the [source checkout](../../README.md), run `pnpm build`, then `pi -e ./pac
 
 While plan mode is active, `before_agent_start` filters that run's declared tools so the model sees only:
 
-`read`, `ls`, `find`, `grep`, `ask_question`, `context_search`, `context_read`, `context_stats`, `task_list`, `task_get`, `change_summary` and `present_plan`.
+`read`, `ls`, `find`, `grep`, `ask_question`, `context_search`, `context_read`, `context_stats`, `context_usage`, `task_list`, `task_get`, `change_summary` and `present_plan`.
 
 The extension filters each planned run and blocks non-allowed tool calls, including nested calls. It restores the previous tool list after the run settles so a reload does not inherit a temporary list. Approval does not grant write access to another tool in the same batch.
 

@@ -5,7 +5,7 @@ import type { ExtensionAPI, ExtensionCommandContext, RegisteredCommand } from "@
 import { getKeybindings, stripTerminalSequences, type Component } from "@earendil-works/pi-tui";
 import { offerHistory } from "@nothankyouzzz/pi-contracts/history";
 import { assertFits, theme } from "../../../test-utils/tui.ts";
-import context from "../src/index.ts";
+import { registerInspector as context } from "../src/index.ts";
 import { inspect } from "../src/inspect.ts";
 import { createPanel } from "../src/panel.ts";
 import { fixture, tool } from "./fixture.ts";

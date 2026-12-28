@@ -1,5 +1,6 @@
 import { copyToClipboard, type ExtensionAPI, type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { openHistory } from "@nothankyouzzz/pi-contracts/history";
+import { registerContinuity } from "./continuity.ts";
 import { inspect } from "./inspect.ts";
 import { createPanel, panelHeight } from "./panel.ts";
 import { pages, textReport } from "./report.ts";
@@ -11,9 +12,14 @@ function showText(ctx: ExtensionCommandContext, message: string) {
 }
 
 export default function context(pi: ExtensionAPI) {
-	const choices = ["messages", "tools", "heaviest", "text"];
+	const assist = registerContinuity(pi);
+	registerInspector(pi, assist);
+}
+
+export function registerInspector(pi: ExtensionAPI, assist?: ReturnType<typeof registerContinuity>) {
+	const choices = ["messages", "tools", "heaviest", "text", ...(assist ? ["auto", "auto on", "auto off"] : [])];
 	pi.registerCommand("context", {
-		description: "Inspect context space and estimated contributions (/context [messages|tools|heaviest|text])",
+		description: "Inspect context space and estimated contributions (/context [messages|tools|heaviest|text|auto])",
 		getArgumentCompletions(prefix) {
 			if (choices.includes(prefix)) return null;
 			const matches = choices.filter(value => value.startsWith(prefix)).map(value => ({ value, label: value }));
@@ -21,8 +27,9 @@ export default function context(pi: ExtensionAPI) {
 		},
 		async handler(args, ctx) {
 			const arg = args.trim().toLowerCase();
+			if (assist && /^auto(?:\s|$)/.test(arg)) return showText(ctx, await assist(arg, ctx));
 			const page = !arg || arg === "text" ? "Overview" : pages.find(name => name.toLowerCase() === arg);
-			if (!page) return showText(ctx, "Usage: /context [messages|tools|heaviest|text]");
+			if (!page) return showText(ctx, "Usage: /context " + choices.join(" | "));
 			const snapshot = inspect(pi, ctx);
 			if (ctx.mode !== "tui" || !ctx.hasUI || arg === "text") return showText(ctx, textReport(snapshot, page));
 			// Keep the tab bar still when switching to a shorter report.

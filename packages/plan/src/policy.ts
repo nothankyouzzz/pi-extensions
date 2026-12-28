@@ -2,7 +2,7 @@
 export const PLAN_TOOLS = [
 	"read", "ls", "find", "grep",
 	"ask_question",
-	"context_search", "context_read", "context_stats",
+	"context_search", "context_read", "context_stats", "context_usage",
 	"task_list", "task_get",
 	"change_summary",
 	"present_plan",

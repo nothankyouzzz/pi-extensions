@@ -152,7 +152,7 @@ test("plan mode exposes only the read-only allow-list and blocks every other too
 
 	const selected = [
 		"read", "ls", "find", "grep", "ask_question",
-		"context_search", "context_read", "context_stats",
+		"context_search", "context_read", "context_stats", "context_usage", "context_checkpoint", "context_compact", "task_archive",
 		"task_list", "task_get", "change_summary",
 		"bash", "write", "edit", "powershell", "codemode", "tool_search",
 		"mcp__server__write", "invoke_subagent", "post_message", "custom_tool",
@@ -162,7 +162,7 @@ test("plan mode exposes only the read-only allow-list and blocks every other too
 	const modelTools = event.systemPromptOptions.selectedTools;
 	assert.deepEqual(modelTools, [
 		"read", "ls", "find", "grep", "ask_question",
-		"context_search", "context_read", "context_stats",
+		"context_search", "context_read", "context_stats", "context_usage",
 		"task_list", "task_get", "change_summary", "present_plan",
 	]);
 	assert.ok(modelTools.every(name => ALLOWED_TOOLS.has(name)));

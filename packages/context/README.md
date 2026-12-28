@@ -31,6 +31,25 @@ Only rows whose raw session entry is a message with visible user or assistant te
 - **Estimated subtotal** counts the current system prompt once, the name, description and input schema of each active, visible tool, and Pi's projected messages. It uses Pi's rough token estimator, not a tokenizer. Saved system checkpoints and patches are not added again. Missing declarations are marked unknown and excluded from the subtotal.
 - **Unattributed** is how much higher Pi's number is than the subtotal. **Overestimate** is the opposite. Category sizes are never rescaled to close the gap.
 
+## Agent tools and work checkpoints
+
+- `context_usage {}` returns Pi's `used`, `limit`, `free`, `percent`, the effective `reserve`, `threshold`, and `untilThreshold` in tokens. Unknowns stay null. No per-message or tool-size scan is needed. This is different from [History](../history)'s `context_stats` message counts.
+- With the usage tool active, a short reminder appears in the model request on first reaching each band: 74%, 84.5% and 95% of the **usable** window (window minus Pi's reserve, or the whole window if automatic compaction is off). Only the highest crossed band appears. No polling, transcript entry, extra turn or model call. Unknown usage does not trigger a reminder. Compaction, switching models or branches and reload reset the bands.
+- From the middle band, the agent is prompted to save unfinished work. This is a tool call, not a guarantee or an automatic transcript export. Example: `context_checkpoint {"action":"save","objective":"Verify upgrade","completed":"Build passed","decisions":"Keep IDs stable","workspace":"branch feature","constraints":"Local only","next":"Test resume"}`. Only objective and next are required to save. Keep fields short and factual. Do not send secrets, logs or private reasoning. Known credential shapes are masked in the saved copy only; tool inputs themselves may already be in the session.
+- Use `/checkpoint` or `context_checkpoint {"action":"read"}` to see the latest note on this branch. `/checkpoint clear` retires it. Each save or clear appends a local Pi session entry, not a project file or a cross-session memory. Previous entries remain in the session. Branches inherit only their history. After compaction, the latest note goes to the active model as untrusted background on the next request, including after reload. It is not a new instruction or approval. No additional checkpoint tools run in workers.
+
+## Early compaction
+
+Use [`/prefs context`](../settings) for profile choices in `context.json`. **Off** disables model requests, **Ask** (default) prompts per request. **Session** and **Always** can also compact at a critical idle boundary with a fresh checkpoint saved during that run. Session resets on model, branch or runtime change and sets the stored policy to Ask. Always is explicitly confirmed for this profile, including future sessions and models. `/context auto off` cancels one-time or session approvals and changes a saved Always policy back to Ask. `/context auto` shows the current status.
+
+Warnings, checkpoint prompts and post-compaction restoration can be controlled separately. Turning off prompts does not block explicit saves. The Earlier and Later presets move the critical band to 90% or 98% of usable space; Adaptive uses 95%. None of these settings changes the model window or reserve.
+
+Pi's own automatic compaction and `/compact` are unchanged. Extra compaction can cost tokens. It is not armed by default.
+
+1. `context_compact {}` asks the user to confirm one attempt after this run. It requires a checkpoint saved since the last compaction and an interactive TUI. A queued request is **not** a success receipt. Finish normally.
+2. Alternatively, `/context auto on` lets the user preapprove **one** early attempt. Pi auto-compaction must already be enabled. It requires critical usage at settlement and a checkpoint saved in the same run. Check with `/context auto` or cancel with `/context auto off`. This one-time approval does not survive a model, branch or session change or reload.
+3. The extension waits for settlement, then checks again for queued input, active prompts and busy workers/jobs reported by the suite. Busy means skip, never interrupt or force a retry. Aborts, intervening compaction and new input invalidate pending work. A failed attempt leaves the note intact. It passes no focus instructions, so an installed [native Codex compactor](../openai/COMPACTION.md) can handle the request. The extension does not start a follow-up turn.
+
 ## Reading the display
 
 On wide terminals the overview shows a map of the entire window. Read the squares left to right, then top to bottom. Filled squares show usage, hollow squares the unattributed difference, dots the available space and hatched squares the compaction reserve. Each cell represents an approximate amount shown under the map. A small contribution may not fill a whole square; the numeric columns retain its value and share of the window.

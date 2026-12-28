@@ -17,7 +17,7 @@ function valid(value: number | null | undefined): value is number {
 	return value != null && Number.isSafeInteger(value) && value >= 0;
 }
 
-function budget(usage: ContextUsage | undefined, model: Model | undefined, settings?: CompactionSettings) {
+export function budget(usage: ContextUsage | undefined, model: Model | undefined, settings?: CompactionSettings) {
 	const used = valid(usage?.tokens) ? usage.tokens : null;
 	const limit = valid(usage?.contextWindow) && usage.contextWindow > 0 ? usage.contextWindow
 		: valid(model?.contextWindow) && model.contextWindow > 0 ? model.contextWindow : null;
