@@ -11,7 +11,9 @@ Use Pi 1.12 with Node 24+, `pi` on `PATH`, and a trusted project. Start in inter
 
 > Use swarm to start two reviewers named `check`. Have one review my API changes and the other check documentation. No edits. Wait for both, then summarize disagreements.
 
-Open **`/swarm`** for the live roster, **`/swarm board`** for recent messages, or **`/swarm channels`** for subscriptions. Tab switches views. Use ↑/↓ or j/k and page keys to move, Enter to inspect, Esc to go back, and q to exit. From the roster, **m** sends a public follow-up, **x** stops the selected worker, and **c** closes the team. Stop actions ask for confirmation.
+Open **`/swarm`** for the live roster, **`/swarm board`** for recent messages, or **`/swarm channels`** for subscriptions. Tab switches views. Use ↑/↓ or j/k and page keys to move. Enter on a worker opens a [full-screen Pi conversation](../workers#live-preview) with streaming Markdown and tool results. Board posts and channel descriptions stay in the dashboard.
+
+Scroll up to pause following; End resumes. Ctrl+O toggles tool output. Esc returns to the selected worker, q exits. **m** composes a **public** follow-up for that worker, **x** stops it and **c** closes the team. Stop actions ask for confirmation. In the preview's editor, Enter posts and Esc cancels.
 
 ## Tool workflow
 

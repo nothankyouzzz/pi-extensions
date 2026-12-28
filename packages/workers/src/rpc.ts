@@ -2,9 +2,9 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
-import { bindHost } from "./ipc.js";
-import { isThinkingLevel } from "./launch.js";
-import { type PoolOptions, type WorkerOptions, record } from "./types.js";
+import { bindHost } from "./ipc.ts";
+import { isThinkingLevel } from "./launch.ts";
+import { type PoolOptions, type WorkerOptions, record } from "./types.ts";
 
 type JsonObject = Record<string, unknown>;
 

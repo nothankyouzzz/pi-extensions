@@ -1,11 +1,11 @@
-import { stripVTControlCharacters } from "node:util";
 import type { ExtensionCommandContext, Theme } from "@earendil-works/pi-coding-agent";
 import { matchesKey, wrapTextWithAnsi, type KeybindingsManager } from "@earendil-works/pi-tui";
-import { cell, navigation, panel, singleLine, tabs, viewport } from "@nothankyouzzz/pi-kit/ui";
+import { cell, navigation, navStep, panel, plainLine as clean, tabs, viewport } from "@nothankyouzzz/pi-kit/extension";
+import { isBusy, preview, workerTone } from "@nothankyouzzz/pi-workers/extension";
 import { coordinator, type Entry } from "./board.ts";
 import type { Swarm } from "./swarm.ts";
 
-type Action = { type: "kill" | "message"; name: string } | { type: "close" };
+type Action = { type: "kill" | "message" | "preview"; name: string } | { type: "close" };
 interface View {
 	swarm: Swarm;
 	theme: Theme;
@@ -15,7 +15,6 @@ interface View {
 	done(action?: Action): void;
 }
 
-const clean = (text: string) => singleLine(stripVTControlCharacters(text));
 const labels = ["Roster", "Board", "Channels"];
 
 function entryTitle(e: Entry) {
@@ -23,7 +22,7 @@ function entryTitle(e: Entry) {
 }
 
 /** A live view. A scrolled board anchors by message ID rather than jumping on every post. */
-export function dashboard(view: View, initialTab = 0) {
+export function dashboard(view: View, initialTab = 0, selected?: string) {
 	const { swarm, theme, keys, redraw, done } = view;
 	let tab = initialTab;
 	let index = 0;
@@ -40,6 +39,10 @@ export function dashboard(view: View, initialTab = 0) {
 		const inner = Math.max(1, width - 4);
 		page = Math.max(1, height - 4);
 		const { title, workers } = swarm.status();
+		if (selected) {
+			index = Math.max(0, workers.findIndex(w => w.name === selected));
+			selected = undefined;
+		}
 		const posts = swarm.board.history;
 		const channels = swarm.board.list();
 		length = [workers.length, posts.length, channels.length][tab];
@@ -47,19 +50,12 @@ export function dashboard(view: View, initialTab = 0) {
 		index = Math.max(0, Math.min(index, length - 1));
 		name = tab === 0 ? workers[index]?.name : undefined;
 		const post = (i: number) => posts[posts.length - i - 1];
-		const active = workers.filter(w => w.state === "working" || w.state === "starting").length;
+		const active = workers.filter(w => isBusy(w.state)).length;
 		const body = [tabs(theme, labels.map((label, i) => `${label} ${[workers.length, posts.length, channels.length][i]}`), tab)];
-		let hint = "Tab view · ↑↓ move · Enter inspect · q exit";
+		let hint = `Tab view · ↑↓ move · Enter ${tab === 0 ? "preview" : "inspect"} · q exit`;
 		if (detail && length) {
 			let fields: string[];
-			if (name) {
-				const w = swarm.inspect(name)!;
-				fields = [
-					`@${w.name}  ·  ${w.state}  ·  ${w.model}`, w.title ?? "", w.cwd ?? "", w.branch ?? "",
-					w.channels.map(c => `#${c}`).join("  "), "", "Assignment", w.brief,
-					"", "Activity", ...w.events.slice(-8), "", "Latest response", w.text || w.result || "—",
-				];
-			} else if (tab === 1) {
+			if (tab === 1) {
 				const e = post(index);
 				fields = [entryTitle(e), `${e.kind}  ${e.targets.map(t => `→ @${t}`).join(" ")}`, "", e.message];
 			} else {
@@ -80,8 +76,7 @@ export function dashboard(view: View, initialTab = 0) {
 				const e = post(i);
 				let line: string;
 				if (tab === 0) {
-					const tone = w.state === "failed" ? "error" : w.state === "idle" ? "success" : "warning";
-					const state = theme.fg(tone, cell(w.state, 10));
+					const state = theme.fg(workerTone(w.state), cell(w.state, 10));
 					const summary = w.title || w.result || w.model;
 					line = `${cell(`@${w.name}`, Math.max(6, Math.min(24, Math.floor(inner / 3))))} ${state}${w.pending ? `+${w.pending} ` : ""}${clean(summary)}`;
 				} else if (tab === 1) {
@@ -113,10 +108,11 @@ export function dashboard(view: View, initialTab = 0) {
 			index = scroll = 0;
 			anchor = undefined;
 		} else if (nav === "confirm" && length) {
+			if (name) return done({ type: "preview", name });
 			detail = !detail;
 			scroll = 0;
 		} else {
-			const delta = nav === "up" ? -1 : nav === "down" ? 1 : nav === "pageUp" ? -page : nav === "pageDown" ? page : 0;
+			const delta = navStep(nav, page);
 			if (detail) scroll = Math.max(0, scroll + delta);
 			else index = Math.max(0, Math.min(length - 1, index + delta));
 		}
@@ -130,20 +126,43 @@ export function dashboard(view: View, initialTab = 0) {
 export async function show(swarm: Swarm, ctx: ExtensionCommandContext, args: string) {
 	if (ctx.mode !== "tui") throw new Error("/swarm requires interactive Pi.");
 	const tab = labels.findIndex(label => label.toLowerCase() === args.trim().toLowerCase());
-	const action = await ctx.ui.custom<Action | undefined>((tui, theme, keys, done) => dashboard({
-		swarm, theme, keys, done, height: () => tui.terminal.rows - 2, redraw: () => tui.requestRender(),
-	}, Math.max(0, tab)), { overlay: true, overlayOptions: { width: 96, margin: 1 } });
-	if (!action) return;
-	if (action.type === "message") {
-		const message = await ctx.ui.input(`Public message for @${action.name}`, "Ask for a follow-up…");
-		if (!message?.trim()) return;
-		swarm.resume();
-		const result = await swarm.post(coordinator, { message, targets: [action.name] });
-		ctx.ui.notify(`Post ${result.id}${result.duplicate ? " (duplicate)" : ""}`, "info");
+	let selected: string | undefined;
+	while (!swarm.disposed) {
+		let action = await ctx.ui.custom<Action | undefined>((tui, theme, keys, done) => dashboard({
+			swarm, theme, keys, done, height: () => tui.terminal.rows - 2, redraw: () => tui.requestRender(),
+		}, selected ? 0 : Math.max(0, tab), selected), { overlay: true, overlayOptions: { width: 96, margin: 1 } });
+		if (!action || swarm.disposed) return;
+		if (action.type === "preview") {
+			const { name } = action;
+			selected = name;
+			const result = await preview(ctx, {
+				current: () => swarm.inspect(name),
+				subscribe: callback => swarm.observe(callback),
+				allowCloseAll: true,
+				message: {
+					label: `Public post to @${name}`,
+					async send(text) {
+						swarm.resume();
+						await swarm.post(coordinator, { message: text, targets: [name] });
+					},
+				},
+			});
+			if (swarm.disposed || result === "close") return;
+			if (result === "back") continue;
+			action = result === "stop" ? { type: "kill", name } : { type: "close" };
+		}
+		if (action.type === "message") {
+			const message = await ctx.ui.input(`Public message for @${action.name}`, "Ask for a follow-up…");
+			if (!message?.trim()) return;
+			swarm.resume();
+			const result = await swarm.post(coordinator, { message, targets: [action.name] });
+			ctx.ui.notify(`Post ${result.id}${result.duplicate ? " (duplicate)" : ""}`, "info");
+			return;
+		}
+		const target = action.type === "close" ? "all workers" : `@${action.name}`;
+		if (await ctx.ui.confirm(`Stop ${target}?`, "Cancel active work and release clean worktrees. Board history stays available.")) {
+			await swarm.manage(action.type === "close" ? { action: "close" } : { action: "kill", name: action.name });
+		}
 		return;
-	}
-	const target = action.type === "close" ? "all workers" : `@${action.name}`;
-	if (await ctx.ui.confirm(`Stop ${target}?`, "Cancel active work and release clean worktrees. Board history stays available.")) {
-		await swarm.manage(action.type === "close" ? { action: "close" } : { action: "kill", name: action.name });
 	}
 }

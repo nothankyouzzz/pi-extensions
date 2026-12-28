@@ -1,5 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import type { PoolOptions, WorkerOptions } from "./types.js";
+import { isBusy, type PoolOptions, type WorkerOptions } from "./types.ts";
 
 /** The dashboard needs text deltas, the footer only needs distinct counts.
  * Keep the two subscriptions independent without polling or walking the pool. */
@@ -10,7 +10,7 @@ export function trackActivity(options: PoolOptions, publish: (count: number) => 
 		onChange(info) {
 			options.onChange?.(info);
 			const before = active.size;
-			if (info.state === "working" || info.state === "starting") active.add(info.id);
+			if (isBusy(info.state)) active.add(info.id);
 			else active.delete(info.id);
 			if (before !== active.size) publish(active.size);
 		},

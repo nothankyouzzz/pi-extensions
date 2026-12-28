@@ -1,6 +1,6 @@
 import type { ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { type PoolOptions, record } from "./types.js";
+import { type PoolOptions, record } from "./types.ts";
 
 // There is only one upstream IPC channel per worker process. Listen only
 // while a call is outstanding: a permanent message listener pins Node's IPC fd.

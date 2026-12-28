@@ -1,5 +1,4 @@
-import { workerModel } from "@nothankyouzzz/pi-workers/launch";
-import { readProfile, readers, writers } from "@nothankyouzzz/pi-workers/profile";
+import { workerModel, readProfile, readers, writers } from "@nothankyouzzz/pi-workers/extension";
 import { join } from "node:path";
 import { getAgentDir, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { coordinator, key } from "./board.ts";

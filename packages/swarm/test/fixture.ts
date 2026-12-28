@@ -53,6 +53,7 @@ export function fixture() {
 				async kill(id) { killed.push(id); live.delete(id); },
 				async close() { live.clear(); },
 				get: id => live.get(id),
+				transcript: () => undefined,
 			};
 		},
 	});

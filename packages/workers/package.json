@@ -10,16 +10,20 @@
     "directory": "packages/workers"
   },
   "dependencies": {
-    "@nothankyouzzz/pi-contracts": "workspace:^"
+    "@nothankyouzzz/pi-contracts": "workspace:^",
+    "@nothankyouzzz/pi-kit": "workspace:^"
   },
   "peerDependencies": {
-    "@earendil-works/pi-coding-agent": "*"
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-ai": "*",
+    "@earendil-works/pi-tui": "*"
   },
   "publishConfig": {
     "access": "public"
   },
   "files": [
-    "dist"
+    "dist",
+    "src"
   ],
   "exports": {
     ".": {
@@ -45,6 +49,10 @@
     "./binding": {
       "types": "./dist/binding.d.ts",
       "default": "./dist/binding.js"
+    },
+    "./extension": {
+      "types": "./dist/extension.d.ts",
+      "default": "./src/extension.ts"
     },
     "./workspace": {
       "types": "./dist/workspace.d.ts",

@@ -2,13 +2,9 @@ import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 import { truncateHead, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { isWorker } from "@nothankyouzzz/pi-contracts";
-import { callHost, WorkerPool } from "@nothankyouzzz/pi-workers";
+import { callHost, WorkerPool, bindWorkerScope, trackActivity, openWorkspace, workerInbox, available } from "@nothankyouzzz/pi-workers/extension";
 import { statusline } from "@nothankyouzzz/pi-contracts/statusline";
-import { bindWorkerScope, trackActivity } from "@nothankyouzzz/pi-workers/binding";
-import { openWorkspace } from "@nothankyouzzz/pi-workers/workspace";
 import { clip, coordinator } from "./board.ts";
-import { workerInbox } from "@nothankyouzzz/pi-workers/inbox";
-import { available } from "@nothankyouzzz/pi-workers/models";
 import { launch } from "./launch.ts";
 import { show } from "./panel.ts";
 import { type Management, postSchema, readSchema, swarmSchema, waitSchema, workerSchema } from "./schema.ts";
@@ -22,7 +18,7 @@ function result(value: unknown) {
 
 function create(ctx: ExtensionContext, inbox: ReturnType<typeof workerInbox>) {
 	return new Swarm({
-		pool: options => new WorkerPool(ctx.mode !== "tui" ? options : trackActivity(options, count =>
+		pool: options => new WorkerPool(ctx.mode !== "tui" ? options : trackActivity({ ...options, capturePreview: true }, count =>
 			statusline.publish(ctx, "swarm", count ? `swarm ${count}` : undefined))),
 		open: openWorkspace,
 		extension: fileURLToPath(import.meta.url),

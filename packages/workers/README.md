@@ -54,10 +54,18 @@ try {
 In a long-lived extension, own the pool until `session_shutdown` and await `close()` there. Use absolute paths for `cwd`, `extension`, `sessionDir` and `fork`. Supply exact `provider/model` IDs, not fuzzy matches. `command` and `args` on the pool override the executable and prepend trusted arguments, e.g. to run an offline protocol fixture.
 
 - `start` reserves the ID synchronously. `start` and `send` resolve on **acceptance**, not completion. An input handled without a run finishes immediately. Busy workers normally receive follow-ups. For an update to an active parent, use `send(id, message, "steer")` instead. A failed launch leaves a failed record; `kill` forgets it.
-- `get` and `list` return snapshots. `onChange` receives status and activity; `onSettled` reports one idle or failed result for accepted work, not individual low-level runs, retries, or kills. The pool keeps the last 32,000 UTF-16 code units of assistant text and 16 short activity labels, excluding thinking, tool arguments, tool results and provider diagnostics. Treat assistant text as untrusted and potentially sensitive.
+- `get` and `list` return snapshots. `onChange` receives status and activity; `onSettled` reports one idle or failed result for accepted work, not individual low-level runs, retries, or kills. These snapshots contain the last 32,000 UTF-16 code units of assistant text and 16 short activity labels, excluding thinking, tool arguments, tool results and provider diagnostics. Treat assistant text as untrusted and potentially sensitive.
 - `wait` watches the selected workers until all (or `mode: "any"`) are idle, stopped or failed. It returns **all** selected snapshots in order. Unknown IDs reject. Aborting its signal cancels only the wait.
 - `setModel(id, "provider/model")` requires an idle worker. `send` reuses a live session or restarts a stopped/failed worker with the session file reported at startup. `fork` is used only on the first launch. Pi owns persistence; no prompt is automatically replayed after a crash.
 - `kill(id)` stops the worker and releases the ID. `close()` terminates the whole pool permanently. Shutdown disconnects IPC, closes stdin and escalates to process signals if needed. Release any worktree **after** shutdown.
+
+## Live preview
+
+Pi extensions import `@nothankyouzzz/pi-workers/extension`, the TypeScript entry loaded by Pi itself so native renderers use the active theme, keybindings and module reloads. Use `isBusy(state)` and `workerTone(state)` for consistent activity counts and state colors in worker views. Ordinary Node clients can keep using compiled ESM. Only interactive hosts enable `capturePreview`.
+
+`pool.transcript(id)` is a local, in-memory display projection separate from worker snapshots, tool responses, board posts and model input. It uses events already on the worker RPC stream, without polling, replaying tools, opening session files or importing fork history. The view uses Pi's own user, assistant, tool and editor components; it is not an attached terminal or a second agent loop.
+
+The projection keeps up to 80 recent entries and about 192,000 UTF-16 code units per worker, with shorter per-item limits. It includes assignments, visible replies, selected built-in arguments such as paths and shell commands, text output and reported edit diffs. These can contain private information: take care when sharing a screen. It excludes hidden reasoning, provider diagnostics, arbitrary extension arguments, system prompts and image payloads. Normal child session persistence is independent of the preview.
 
 ## Coordinator delivery
 

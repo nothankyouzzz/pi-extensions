@@ -130,6 +130,21 @@ test("empty tools disable all defaults and MCP requires explicit opt-in", async 
 	assert.ok(!inspections[1].args.includes("--no-mcp"));
 });
 
+test("the opt-in local preview keeps ordered display data out of model-facing worker snapshots", async t => {
+	const changes: WorkerInfo[] = [];
+	const { pool, wait, options } = setup(t, { capturePreview: true, onChange: item => changes.push(item) });
+	await pool.start(options, "preview");
+	assert.equal((await wait()).text, "Verified");
+	const view = pool.transcript("alpha")!;
+	assert.deepEqual(view.entries.map(item => item.kind), ["user", "assistant", "tool", "assistant"]);
+	assert.equal(view.streaming, false);
+	assert.doesNotMatch(JSON.stringify(changes), /README\.md|Check the project|tool output|hidden|sensitive/);
+	assert.doesNotMatch(JSON.stringify(view), /hidden|sensitive|Worker instruction/);
+	assert.match(JSON.stringify(view), /tool output/);
+	await pool.kill("alpha");
+	assert.equal(pool.transcript("alpha"), undefined);
+});
+
 test("only session settlement completes work; malformed and interleaved records do not leak tool or thinking data", async t => {
 	const paused = gate(), release = gate();
 	const changes: WorkerInfo[] = [], settled: WorkerInfo[] = [];
@@ -149,6 +164,7 @@ test("only session settlement completes work; malformed and interleaved records 
 	assert.ok(info.events.includes("Started read"));
 	assert.ok(changes.some(c => c.text === "partial"));
 	assert.doesNotMatch(JSON.stringify(changes), /sensitive/);
+	assert.equal(pool.transcript("alpha"), undefined, "capture is off by default");
 	assert.deepEqual(settled, [info]);
 	await pool.send("alpha", "long");
 	const long = await wait();

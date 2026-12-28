@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { readPreferencesFile } from "@nothankyouzzz/pi-contracts/preferences";
-import { record } from "./types.js";
+import { record } from "./types.ts";
 
 const fullId = (model: { provider: string; id: string }) => model.provider + "/" + model.id;
 

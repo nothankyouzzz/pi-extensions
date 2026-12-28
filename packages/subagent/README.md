@@ -13,7 +13,12 @@ Use Pi 1.12 with Node 24 or newer and `pi` on `PATH`. Start in a project you hav
 
 Ask Pi: “Define a read-only reviewer. Have it check the docs against the implementation. While it works, outline the release notes. Wait for the review, then ask the same worker to verify the outline.”
 
-Use **`/subagents`** in the terminal for the live roster. Move with Pi's selection keys or `j`/`k`. Enter inspects the selected role, ID, model, directory, recent activity and latest reply. Use the same keys or Page Up/Down to scroll. Esc returns or closes; `q` closes. Press `x` and then `y` to stop the selected conversation and its descendants. Closing the roster alone does not stop work.
+Use **`/subagents`** in the terminal for the live roster. Move with Pi's selection keys or `j`/`k`. **Enter** opens the selected worker's full-screen conversation, not another summary. Pi renders user messages, streaming Markdown, tool calls and results. The header identifies the worker; the footer shows its directory, model and reasoning level.
+
+- Scroll with ↑/↓, Page Up/Down, Home or the mouse wheel. **End** resumes following the latest output. Use Pi's tool expansion key (normally **Ctrl+O**) to expand or collapse output.
+- **m** opens a Pi editor for a direct child; Enter submits a follow-up, Esc discards the draft. Nested workers can only be messaged through their parent.
+- **Esc** returns to the selected row. **q** closes the viewer. Neither stops work. Use **x** and confirm to stop a worker and its descendants.
+- This is a [bounded local preview](../workers#live-preview), not a switch into another Pi session. Viewing it never starts a model request.
 
 ## Tools
 

@@ -1,9 +1,10 @@
-import { validate } from "./rpc.js";
-import type { PoolOptions, WaitOptions, WorkerInfo, WorkerOptions } from "./types.js";
-import { Worker } from "./worker.js";
+import { validate } from "./rpc.ts";
+import { isBusy, type PoolOptions, type WaitOptions, type WorkerInfo, type WorkerOptions } from "./types.ts";
+import { Worker } from "./worker.ts";
+import type { TranscriptView } from "./transcript.ts";
 
-export { callHost } from "./ipc.js";
-export type { PoolOptions, WaitOptions, WorkerInfo, WorkerOptions, WorkerState } from "./types.js";
+export { callHost } from "./ipc.ts";
+export type { PoolOptions, WaitOptions, WorkerInfo, WorkerOptions, WorkerState } from "./types.ts";
 
 // A consumer's UI callback must not interrupt IPC dispatch or cleanup.
 async function notify(listener: PoolOptions["onChange"], info: WorkerInfo) {
@@ -26,7 +27,7 @@ export class WorkerPool {
 		const { id } = options;
 		if (this.workers.has(id)) throw new Error(`Worker already exists: ${id}`);
 		const worker = new Worker(this.options, options, (info, settled) => {
-			if (info.state !== "working" && info.state !== "starting") {
+			if (!isBusy(info.state)) {
 				for (const check of this.waiters) check();
 			}
 			const result = settled ? worker.snapshot() : undefined;
@@ -53,6 +54,10 @@ export class WorkerPool {
 		return this.require(id).setModel(model);
 	}
 
+	transcript(id: string): TranscriptView | undefined {
+		return this.workers.get(id)?.transcript;
+	}
+
 	get(id: string): WorkerInfo | undefined {
 		return this.workers.get(id)?.snapshot();
 	}
@@ -77,7 +82,7 @@ export class WorkerPool {
 			const abort = () => { cleanup(); reject(signal!.reason); };
 			const check = () => {
 				const current = snapshot();
-				const done = (info: WorkerInfo) => info.state !== "working" && info.state !== "starting";
+				const done = (info: WorkerInfo) => !isBusy(info.state);
 				if (!current.length || (mode === "any" ? current.some(done) : current.every(done))) {
 					cleanup();
 					resolve(current);

@@ -2,11 +2,11 @@ import type { PoolOptions, WorkerInfo, WorkerPool } from "@nothankyouzzz/pi-work
 import type { openWorkspace, Workspace } from "@nothankyouzzz/pi-workers/workspace";
 import { Value } from "typebox/value";
 import { Board, clip, coordinator, type Entry, general, key } from "./board.ts";
-import { resolveModelId } from "@nothankyouzzz/pi-workers/models";
+import { resolveModelId } from "@nothankyouzzz/pi-workers/extension";
 import { assignments, instructions, type Launch } from "./launch.ts";
 import { type Management, type Post, postSchema, readSchema, type Wait, workerSchema } from "./schema.ts";
 
-type Pool = Pick<WorkerPool, "start" | "send" | "setModel" | "kill" | "close" | "get">;
+type Pool = Pick<WorkerPool, "start" | "send" | "setModel" | "kill" | "close" | "get" | "transcript">;
 
 interface Services {
 	pool(options: PoolOptions): Pool;
@@ -104,8 +104,7 @@ export class Swarm {
 		return member;
 	}
 
-	private snapshot(m: Member) {
-		const info = this.pool.get(m.name);
+	private snapshot(m: Member, info = this.pool.get(m.name)) {
 		const state = m.stopping ? (this.members.get(m.name) === m ? "stopping" : "stopped") :
 			m.switching ? "switching" : m.run ? (info?.state === "working" ? "working" : "starting") :
 			m.result?.kind === "failure" ? "failed" : info?.state ?? "stopped";
@@ -124,11 +123,17 @@ export class Swarm {
 		};
 	}
 
+	get disposed() { return this.closed; }
+
 	inspect(name: string) {
 		const member = this.members.get(name);
-		if (!member) return undefined;
+		if (!member || member.stopping || this.closed) return;
 		const info = this.pool.get(name);
-		return { ...this.snapshot(member), brief: member.brief, events: info?.events ?? [], text: info?.error || info?.text };
+		return {
+			...this.snapshot(member, info), title: `Swarm · @${name}` + (member.title ? " · " + member.title : "") +
+				" · " + this.board.subscriptions(name).map(c => "#" + c).join(" "),
+			text: info?.text ?? "", error: info?.error, transcript: this.pool.transcript(name),
+		};
 	}
 
 	private async workerRequest(from: string, action: string, payload: unknown, signal: AbortSignal) {

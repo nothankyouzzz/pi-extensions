@@ -12,24 +12,22 @@ function fixture() {
 	let height = 12;
 	let renders = 0;
 	let closed = 0;
+	let chosen: string | undefined;
 	const component = roster({
 		rows: () => rows, lifetime, subscribe(fn) { change = fn; return () => { change = undefined; }; },
 		async stop(id) { stopped.push(id); },
 	}, {
-		theme, height: () => height, render() { renders++; }, close() { closed++; },
+		theme, height: () => height, render() { renders++; }, close(id) { chosen = id; closed++; },
 		keys: { matches: (data, binding) => data === binding },
 	});
 	return {
 		rows, component, lifetime, stopped, resize(n: number) { height = n; },
-		notify() { change?.(); return renders; }, countClosed() { return closed; },
+		notify() { change?.(); return renders; }, countClosed() { return closed; }, chosen: () => chosen,
 	};
 }
 
 function item(i: number): Row {
-	return {
-		id: `sub-${i}`, role: `检查 👩‍💻 ${i}`, type: "expert", cwd: "/temporary", model: "local/m",
-		text: "答案\nnext\tline", events: Array.from({ length: 18 }, (_, n) => `check ${n}\n\x1b[2J終`), state: "working",
-	};
+	return { id: `sub-${i}`, role: `检查 👩‍💻 ${i}`, state: "working" };
 }
 
 test("live roster scrolls and resizes, respects configured keys, and unsubscribes on close", () => {
@@ -39,24 +37,16 @@ test("live roster scrolls and resizes, respects configured keys, and unsubscribe
 	f.rows.push(...Array.from({ length: 16 }, (_, i) => item(i)));
 	assert.equal(f.notify(), 1);
 	handleInput("j");
-	handleInput("tui.select.confirm");
-	const details = render(72).join("\n");
-	assert.match(details, /sub-1 /);
-	assert.match(details, /Recent activity/);
-	assert.match(details, /check 17/);
-	assert.doesNotMatch(details, /\x1b/);
+	assert.match(render(72).join("\n"), /› working.*sub-1/);
 	for (const h of [1, 4, 8, 24]) {
 		f.resize(h);
 		for (const width of [1, 7, 8, 12, 21, 69]) assertFits(render(width), width, h);
 	}
 	handleInput("tui.select.pageDown");
-	assert.match(render(60).join(""), /答案/);
-	handleInput("tui.select.cancel");
+	assert.match(render(72).join("\n"), /› working.*sub-15/);
 	handleInput("k");
-	f.resize(6);
-	assertFits(render(41), 41, 6);
-	assert.match(render(60).join(""), /› working.*sub-0/);
-	handleInput("q");
+	handleInput("tui.select.confirm");
+	assert.equal(f.chosen(), "sub-14");
 	assert.equal(f.countClosed(), 1);
 	const renders = f.notify();
 	assert.equal(f.notify(), renders);

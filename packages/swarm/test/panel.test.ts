@@ -31,6 +31,7 @@ test("panel handles resizing, wide text, live events, detail views and cleanup r
 	for (let tab = 0; tab < 3; tab++) {
 		resize();
 		view.handleInput("tui.select.confirm");
+		if (tab === 0) assert.deepEqual(selection, { type: "preview", name: "runner" });
 		resize();
 		view.handleInput("tui.select.cancel");
 		view.handleInput("tui.input.tab");

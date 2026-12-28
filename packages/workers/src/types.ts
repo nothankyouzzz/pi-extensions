@@ -1,5 +1,9 @@
 export type WorkerState = "starting" | "working" | "idle" | "stopped" | "failed";
 
+export function isBusy(state: string) {
+	return state === "starting" || state === "working";
+}
+
 export interface WorkerInfo {
 	id: string;
 	state: WorkerState;
@@ -28,6 +32,8 @@ export interface WorkerOptions {
 }
 
 export interface PoolOptions {
+	/** Opt in only for interactive hosts. Not included in get(), list(), wait() or callbacks. */
+	capturePreview?: boolean;
 	onRequest: (from: string, action: string, payload: unknown, signal: AbortSignal) => Promise<unknown>;
 	onChange?: (info: WorkerInfo) => void;
 	onSettled?: (info: WorkerInfo) => void;

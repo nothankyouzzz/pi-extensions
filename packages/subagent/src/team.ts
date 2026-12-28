@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import type { PoolOptions, WorkerInfo, WorkerPool } from "@nothankyouzzz/pi-workers";
+import { isBusy } from "@nothankyouzzz/pi-workers/extension";
 import type { openWorkspace, Workspace } from "@nothankyouzzz/pi-workers/workspace";
 import { Value } from "typebox/value";
 import { loadout, type Profile } from "./profiles.ts";
@@ -9,13 +10,13 @@ import { define, invoke, manage, send, type Definition, type Invocation, type Ma
 const extension = fileURLToPath(new URL("./index.ts", import.meta.url));
 const maxWorkers = 16;
 const maxDepth = 3;
-const busy = (info?: WorkerInfo) => !info || info.state === "starting" || info.state === "working";
+const busy = (info?: WorkerInfo) => !info || isBusy(info.state);
 const describe = (e: unknown) => e instanceof Error ? e.message : String(e);
 function excerpt(text: string, limit = 8000) {
 	return text.length <= limit ? text : text.slice(0, limit) + "… [truncated; ask the worker for details]";
 }
 
-export type Pool = Pick<WorkerPool, "start" | "get" | "send" | "wait" | "kill" | "close">;
+export type Pool = Pick<WorkerPool, "start" | "get" | "send" | "wait" | "kill" | "close" | "transcript">;
 export interface TeamOptions {
 	pool(options: PoolOptions): Pool;
 	workspace: typeof openWorkspace;
@@ -44,11 +45,9 @@ interface Member {
 	waiting: number;
 }
 
-export interface Row extends WorkerInfo {
+export interface Row extends Pick<WorkerInfo, "id" | "state"> {
 	role: string;
-	type: string;
 	parent?: string;
-	branch?: string;
 }
 
 /** A single host owns all descendants. The IPC channel, never a request field, selects the caller. */
@@ -86,18 +85,26 @@ export class Team {
 		return [...this.members.values()].filter(m => m.parent === parent && !m.stopping);
 	}
 
-	private summary(m: Member) {
-		const info = this.pool.get(m.id);
+	private summary(m: Member, info = this.pool.get(m.id)) {
 		return {
 			id: m.id, role: m.role, type: m.type, parent: m.parent?.id, model: m.model,
 			state: info?.state ?? "starting", cwd: m.workspace?.cwd ?? "", branch: m.workspace?.branch,
 		};
 	}
 
+	inspect(id: string) {
+		const m = this.members.get(id);
+		if (!m || m.stopping || this.lifetime.signal.aborted) return;
+		const info = this.pool.get(id);
+		return {
+			...this.summary(m, info), title: `Subagent · ${m.role} · ${m.type} · ${id}` + (m.parent ? ` ← ${m.parent.id}` : ""),
+			text: info?.text ?? "",
+			error: info?.error, transcript: this.pool.transcript(id),
+		};
+	}
+
 	rows(): Row[] {
-		return [...this.members.values()].filter(m => !m.stopping).map(m => ({
-			text: "", events: [], ...this.summary(m), ...this.pool.get(m.id),
-		}));
+		return [...this.members.values()].filter(m => !m.stopping).map(m => this.summary(m));
 	}
 
 	request(action: string, payload: unknown, signal?: AbortSignal) {

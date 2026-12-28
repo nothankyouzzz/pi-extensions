@@ -29,6 +29,7 @@ export class FakePool implements Pool {
 	}
 
 	get(id: string) { return this.workers.get(id); }
+	transcript() { return undefined; }
 
 	async send(id: string, text: string, delivery = "followUp") {
 		this.messages.push({ id, text, delivery });

@@ -1,16 +1,12 @@
 import { getAgentDir, truncateHead, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { isWorker } from "@nothankyouzzz/pi-contracts";
-import { singleLine } from "@nothankyouzzz/pi-kit/ui";
-import { callHost, WorkerPool } from "@nothankyouzzz/pi-workers";
+import { plainLine } from "@nothankyouzzz/pi-kit/extension";
+import { callHost, WorkerPool, bindWorkerScope, trackActivity, openWorkspace, workerInbox, workerModel } from "@nothankyouzzz/pi-workers/extension";
 import { statusline } from "@nothankyouzzz/pi-contracts/statusline";
-import { bindWorkerScope, trackActivity } from "@nothankyouzzz/pi-workers/binding";
-import { openWorkspace } from "@nothankyouzzz/pi-workers/workspace";
 import { Value } from "typebox/value";
-import { workerInbox } from "@nothankyouzzz/pi-workers/inbox";
-import { workerModel } from "@nothankyouzzz/pi-workers/launch";
 import { availableTools, profiles } from "./profiles.ts";
 import { define, tools } from "./protocol.ts";
-import { roster } from "./roster.ts";
+import { show } from "./roster.ts";
 import { Team, type TeamOptions } from "./team.ts";
 
 const entry = "pi-subagent:definition";
@@ -35,7 +31,7 @@ export function bindWorker(pi: ExtensionAPI, env: NodeJS.ProcessEnv, request = c
 	const allowed = bindWorkerScope(pi, "subagent", env);
 	if (!allowed) return;
 	pi.on("session_start", () => {
-		const role = singleLine(env.PI_SUBAGENT_ROLE ?? "Worker");
+		const role = plainLine(env.PI_SUBAGENT_ROLE ?? "Worker");
 		pi.setSessionName(`${role} · ${env.PI_TEAM_ID}`);
 	});
 	register(pi, request, allowed);
@@ -53,7 +49,7 @@ export function bindHost(pi: ExtensionAPI, deps: Pick<TeamOptions, "pool" | "wor
 	const start = async (_event: unknown, ctx: ExtensionContext) => {
 		await shutdown();
 		const warn = (text: string) => {
-			if (ctx.hasUI) ctx.ui.notify(singleLine(text), "warning");
+			if (ctx.hasUI) ctx.ui.notify(plainLine(text), "warning");
 		};
 		const types = await profiles(deps.agentDir(), warn);
 		for (const item of ctx.sessionManager.getBranch()) {
@@ -62,7 +58,7 @@ export function bindHost(pi: ExtensionAPI, deps: Pick<TeamOptions, "pool" | "wor
 		}
 		team = new Team({
 			workspace: deps.workspace, profiles: types, warn,
-			pool: options => deps.pool(ctx.mode !== "tui" ? options : trackActivity(options, count =>
+			pool: options => deps.pool(ctx.mode !== "tui" ? options : trackActivity({ ...options, capturePreview: true }, count =>
 				statusline.publish(ctx, "subagents", count ? `agents ${count}` : undefined))),
 			root: () => {
 				if (!ctx.isProjectTrusted()) throw new Error("Review the project and use /trust in Pi before starting subagents.");
@@ -96,9 +92,7 @@ export function bindHost(pi: ExtensionAPI, deps: Pick<TeamOptions, "pool" | "wor
 				if (ctx.hasUI) ctx.ui.notify("Use manage_subagents list outside the Pi terminal.", "info");
 				return;
 			}
-			await ctx.ui.custom<void>((tui, theme, keys, done) => roster(active, {
-				theme, keys, render: () => tui.requestRender(), close: done, height: () => tui.terminal.rows - 2,
-			}), { overlay: true, overlayOptions: { width: 90, margin: 1 } });
+			await show(active, ctx);
 		},
 	});
 }

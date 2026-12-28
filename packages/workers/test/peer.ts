@@ -105,6 +105,19 @@ async function command({ id, type, message, streamingBehavior, provider, modelId
 		case "dialog":
 			emit({ type: "extension_ui_request", id: "notice", method: "notify" });
 			return emit({ type: "extension_ui_request", id: "question", method: "confirm" });
+		case "preview": {
+			emit({ type: "message_end", message: { role: "user", content: "Worker instruction:\nCheck the project" } });
+			emit({ type: "message_start", message: { role: "assistant" } });
+			emit({ type: "message_update", assistantMessageEvent: { type: "thinking_delta", delta: "hidden" } });
+			emit({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "live" } });
+			assistant("Checking");
+			const tool = { toolName: "read", toolCallId: "call" };
+			emit({ type: "tool_execution_start", ...tool, args: { path: "README.md", token: "hidden" } });
+			emit({ type: "tool_execution_update", ...tool, partialResult: { content: [{ type: "text", text: "partial" }] } });
+			emit({ type: "tool_execution_end", ...tool, result: { content: [{ type: "text", text: "tool output" }] } });
+			assistant("Verified");
+			break;
+		}
 		case "stream": {
 			assistant("retry", "error");
 			emit({ type: "agent_end", messages: [], willRetry: true });

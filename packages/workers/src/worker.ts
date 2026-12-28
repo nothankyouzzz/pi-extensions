@@ -1,6 +1,7 @@
 import { isAbsolute } from "node:path";
-import { modelParts, Rpc, systemFile } from "./rpc.js";
-import { type PoolOptions, type WorkerInfo, type WorkerOptions, record } from "./types.js";
+import { plain, Transcript } from "./transcript.ts";
+import { modelParts, Rpc, systemFile } from "./rpc.ts";
+import { type PoolOptions, type WorkerInfo, type WorkerOptions, record } from "./types.ts";
 
 // One run may encompass many accepted prompts. Pi settles only after its
 // follow-up queue, retries and continuations have all finished.
@@ -15,6 +16,7 @@ interface Run {
 const textLimit = 32_000;
 
 export class Worker {
+	readonly transcript?: Transcript;
 	private options: WorkerOptions;
 	private pool: PoolOptions;
 	private publish: (info: WorkerInfo, settled: boolean) => void;
@@ -27,6 +29,7 @@ export class Worker {
 
 	constructor(pool: PoolOptions, options: WorkerOptions, publish: (info: WorkerInfo, settled: boolean) => void) {
 		this.pool = pool;
+		if (pool.capturePreview) this.transcript = new Transcript();
 		this.options = { ...options, tools: [...options.tools], env: { ...options.env } };
 		this.publish = publish;
 		this.info = { id: options.id, cwd: options.cwd, model: options.model, state: "starting", text: "", events: [] };
@@ -72,7 +75,10 @@ export class Worker {
 				this.change("Running");
 				break;
 			case "message_start":
-				if (record(message) && message.role === "assistant") this.info.text = "";
+				if (record(message) && message.role === "assistant") {
+					this.info.text = "";
+					if (this.transcript) this.transcript.streaming = true;
+				}
 				break;
 			case "message_update":
 				if (record(delta) && delta.type === "text_delta" && typeof delta.delta === "string") {
@@ -81,17 +87,28 @@ export class Worker {
 				}
 				break;
 			case "message_end":
+				if (this.transcript && record(message) && message.role === "user") {
+					this.transcript.message(message, "");
+					this.change();
+				}
 				if (!record(message) || message.role !== "assistant" || !Array.isArray(message.content)) return;
 				this.info.text = message.content.flatMap((block: unknown) =>
 					record(block) && block.type === "text" && typeof block.text === "string" ? [block.text] : []
 				).join("\n").slice(-textLimit);
+				this.transcript?.message(message, this.info.text);
 				run.failure = message.stopReason === "error" ? "Assistant request failed" :
 					message.stopReason === "aborted" ? "Worker aborted" : undefined;
 				this.change("Assistant message");
 				break;
 			case "tool_execution_start":
+			case "tool_execution_update":
 			case "tool_execution_end": {
 				const name = typeof toolName === "string" && this.options.tools.includes(toolName) ? toolName.slice(0, 64) : "tool";
+				this.transcript?.tool(item, name);
+				if (type === "tool_execution_update") {
+					if (this.transcript) this.change();
+					break;
+				}
 				const action = type === "tool_execution_start" ? "Started" : item.isError === true ? "Failed" : "Finished";
 				this.change(`${action} ${name}`);
 				break;
@@ -132,6 +149,7 @@ export class Worker {
 				? `${model.provider}/${model.id}` : undefined;
 			if (this.options.model && this.options.model !== selected) throw new Error("Worker model did not match requested model");
 			this.info.model = selected;
+			if (this.transcript && typeof state.thinkingLevel === "string") this.transcript.thinking = plain(state.thinkingLevel, 24);
 			if (typeof state.sessionFile === "string" && isAbsolute(state.sessionFile)) this.info.sessionFile = state.sessionFile;
 			return rpc;
 		} finally {
@@ -198,6 +216,7 @@ export class Worker {
 				throw new Error("Worker model did not match requested model");
 			}
 			this.info.model = this.options.model = model;
+			if (this.transcript) this.transcript.thinking = undefined;
 			this.change("Model changed");
 		});
 	}
