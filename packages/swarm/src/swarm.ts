@@ -13,6 +13,7 @@ interface Services {
 	open: typeof openWorkspace;
 	extension: string;
 	notify(entry: Entry): void;
+	resetInbox(): void;
 	warn(text: string): void;
 }
 
@@ -25,6 +26,7 @@ interface Member {
 	name: string;
 	brief: string;
 	title?: string;
+	tasks?: { ids: string[]; access: NonNullable<Launch["shared"]> };
 	model: string;
 	tools: string[];
 	opening: Promise<Workspace>;
@@ -44,7 +46,8 @@ const maxPeerWakes = 2;
 
 /** A single active Pi session owns the board, worker identities, and notification budget. */
 export class Swarm {
-	readonly board = new Board();
+	private teamBoard = new Board();
+	private closing?: Promise<{ stopped: string[]; warnings: string[] }>;
 	private services: Services;
 	private pool: Pool;
 	private members = new Map<string, Member>();
@@ -123,6 +126,7 @@ export class Swarm {
 		};
 	}
 
+	get board() { return this.teamBoard; }
 	get disposed() { return this.closed; }
 
 	inspect(name: string) {
@@ -145,8 +149,13 @@ export class Swarm {
 		if (action === "read_board" && Value.Check(readSchema, payload)) return this.board.read(from, payload);
 		if (action === "swarm" && Value.Check(workerSchema, payload)) {
 			if (payload.action === "status") return this.status(payload.name);
+			if (payload.action !== "channel") {
+				if (!member.tasks) throw new Error("No task IDs were shared with this worker.");
+				const action = payload.action === "task_list" ? "list" : payload.action === "task_claim" ? "claim" : "complete";
+				return member.tasks.access(from, member.tasks.ids, action, payload.task_id);
+			}
 			if (payload.name !== undefined && key(payload.name) !== from) throw new Error("Change only your own subscriptions.");
-			const channels = this.board.manage(from, payload);
+			const channels = this.board.manage(from, { ...payload, action: "channel" });
 			this.publish();
 			return channels;
 		}
@@ -157,6 +166,7 @@ export class Swarm {
 		const { signal, launch, models = [] } = options;
 		signal?.throwIfAborted();
 		if (this.closed) throw new Error("Session closed.");
+		if (this.closing && input.action !== "close") throw new Error("Team is closing.");
 		switch (input.action) {
 			case "add": {
 				if (!launch) throw new Error("Missing worker launch configuration.");
@@ -193,20 +203,21 @@ export class Swarm {
 				this.publish();
 				return channels;
 			}
-			case "kill":
-			case "close": {
+			case "kill": {
 				if (input.all && input.name) throw new Error("Specify name or all, not both.");
-				const selected = input.action === "close" || input.all ? [...this.members.values()] : [this.member(input.name)];
-				const warnings = await Promise.all(selected.map(m => this.stop(m)));
-				if (input.action === "close" && input.summary?.trim()) {
-					this.publish(this.board.append(coordinator, general, input.summary.trim(), [], "summary"));
-				}
-				return { stopped: selected.map(m => m.name), warnings: warnings.filter(Boolean) };
+				return this.stopMembers(input.all ? [...this.members.values()] : [this.member(input.name)]);
+			}
+			case "close": {
+				if (input.name) throw new Error("Close affects the whole team. Use kill to stop a named worker.");
+				const result = await this.closeTeam();
+				const summary = input.summary?.trim();
+				return summary ? { ...result, summary } : result;
 			}
 		}
 	}
 
 	private async add(input: Management, launch: Launch, signal?: AbortSignal) {
+		if (input.share_tasks && !launch.shared) throw new Error("Shared tasks require an active pi-tasks host.");
 		const tasks = assignments(input, () => `worker-${++this.serial}`);
 		if (this.members.size + tasks.length > maxMembers) throw new Error(`At most ${maxMembers} workers per session.`);
 		const channels = (input.channels ?? [general]).map(ch => this.board.active(ch));
@@ -216,6 +227,7 @@ export class Swarm {
 		const members = tasks.map(({ name, brief }): Member => {
 			const m: Member = {
 				name, brief, title: input.title, model: launch.model, tools: launch.tools, run: { notify: true },
+				tasks: input.share_tasks && launch.shared ? { ids: [...input.share_tasks], access: launch.shared } : undefined,
 				inbox: [], peerWakes: 0, cursor: this.board.latest,
 				opening: Promise.resolve().then(() => this.services.open(launch.cwd, input.workspace ?? "inherit", name)),
 			};
@@ -232,7 +244,9 @@ export class Swarm {
 					m.workspace = await m.opening;
 					if (m.stopping) throw new Error("Start cancelled.");
 					const task = `Assignment for @${m.name} from @coordinator. Team: ${[...this.members.keys()].join(", ")}. ` +
-						`Channels: ${channels.join(", ") || "none"}.\n${m.brief}`;
+						`Channels: ${channels.join(", ") || "none"}.\n${m.brief}` +
+						(m.tasks ? "\nShared tasks: use swarm task_list, task_claim and task_complete with task_id. Never act outside this assignment." : "") +
+						(launch.context ? "\n\n" + launch.context : "");
 					await this.pool.start({
 						id: m.name, cwd: m.workspace.cwd, kind: "swarm", extension: this.services.extension,
 						model: launch.model, tools: launch.tools, thinking: launch.thinking, fork: launch.fork,
@@ -251,6 +265,26 @@ export class Swarm {
 		} finally {
 			signal?.removeEventListener("abort", cancel);
 		}
+	}
+
+	private async stopMembers(members: Member[]) {
+		const warnings = await Promise.all(members.map(m => this.stop(m)));
+		return { stopped: members.map(m => m.name), warnings: warnings.filter(w => w !== undefined) };
+	}
+
+	// A board belongs to one team. Mark every worker as stopping before
+	// dropping its board; do not admit a replacement until cleanup finishes.
+	private closeTeam() {
+		if (this.closing) return this.closing;
+		this.closing = this.stopMembers([...this.members.values()]).finally(() => {
+			this.closing = undefined;
+		});
+		this.teamBoard = new Board();
+		this.title = "Swarm";
+		this.serial = 0;
+		this.services.resetInbox();
+		this.publish();
+		return this.closing;
 	}
 
 	private stop(m: Member) {
@@ -276,14 +310,15 @@ export class Swarm {
 	async dispose() {
 		this.closed = true;
 		this.mute();
-		this.publish();
+		const release = this.closeTeam();
 		this.observers.clear();
-		await Promise.all([...this.members.values()].map(m => this.stop(m)));
+		await release;
 		await this.pool.close();
 	}
 
 	async post(author: string, input: Post) {
 		if (this.closed) throw new Error("Session closed.");
+		if (this.closing) throw new Error("Team is closing.");
 		const source = author === coordinator ? undefined : this.member(author).run;
 		const { entry, unknown, duplicate } = this.board.post(author, input, name =>
 			name === coordinator || (this.members.has(name) && !this.members.get(name)?.stopping));
@@ -350,6 +385,10 @@ export class Swarm {
 		if ((input.name && input.names) || (board && (input.name || input.names))) {
 			throw new Error("Wait for a name, names, or a board cursor, not a combination.");
 		}
+		// Closed channel names may not exist on the new board. Never resolve a
+		// wait against a replacement worker, even if its name is reused.
+		const ended = () => board ? { reason: "closed", ...this.board.read(coordinator, {}) } : { reason: "closed", workers: [] };
+		if (this.closed || this.closing) return Promise.resolve(ended());
 		const cursor = since ?? this.board.latest;
 		const read = () => this.board.read(coordinator, { since: cursor, channel });
 		if (board) read(); // validate before subscribing
@@ -367,7 +406,7 @@ export class Swarm {
 				resolve(board ? { reason, ...read() } : { reason, message, workers: members.map(m => this.snapshot(m)) });
 			};
 			const check = (entry?: Entry) => {
-				if (this.closed) { finish("closed"); return false; }
+				if (this.closed || this.closing) { remove(); resolve(ended()); return false; }
 				if (board) {
 					if (!read().messages.length) return false;
 					finish("message");

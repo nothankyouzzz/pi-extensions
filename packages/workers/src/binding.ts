@@ -1,5 +1,7 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { isBusy, type PoolOptions, type WorkerOptions } from "./types.ts";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { publishActivity } from "@nothankyouzzz/pi-contracts/activity";
+import { statusline } from "@nothankyouzzz/pi-contracts/statusline";
+import { isBusy, type PoolOptions, type WorkerOptions, type WorkerState } from "./types.ts";
 
 /** The dashboard needs text deltas, the footer only needs distinct counts.
  * Keep the two subscriptions independent without polling or walking the pool. */
@@ -15,6 +17,29 @@ export function trackActivity(options: PoolOptions, publish: (count: number) => 
 			if (before !== active.size) publish(active.size);
 		},
 	};
+}
+
+/** Both hosts use the same event shape. Text deltas never reach the bus. */
+export function interactivePool(pi: ExtensionAPI, ctx: ExtensionContext, source: "subagents" | "swarm", options: PoolOptions): PoolOptions {
+	if (ctx.mode !== "tui") return options;
+	const last = new Map<string, WorkerState>();
+	const title = source === "swarm" ? "Swarm" : "Subagent";
+	const label = source === "swarm" ? "swarm" : "agents";
+	return trackActivity({
+		...options, capturePreview: true,
+		onChange(info) {
+			options.onChange?.(info);
+			const { id, state } = info;
+			if (last.get(id) === state) return;
+			if (state === "stopped") last.delete(id);
+			else last.set(id, state);
+			publishActivity(pi, {
+				source, id, label: title + " " + id,
+				state: state === "stopped" ? "removed" : state === "failed" ? "failed" : isBusy(state) ? "running" : "done",
+				detail: state,
+			});
+		},
+	}, count => statusline.publish(ctx, source, count ? `${label} ${count}` : undefined));
 }
 
 // There is exactly one worker per child process. The package can arrive twice,

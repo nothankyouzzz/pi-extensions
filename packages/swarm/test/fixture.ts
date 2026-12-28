@@ -14,6 +14,7 @@ export function fixture() {
 	const opened: { mode: WorkspaceMode; id: string }[] = [];
 	const killed: string[] = [];
 	const notices: Entry[] = [];
+	const pendingReports: Entry[] = [];
 	const warnings: string[] = [];
 	let callbacks: PoolOptions;
 	const hooks = {
@@ -24,7 +25,8 @@ export function fixture() {
 	};
 	const swarm = new Swarm({
 		extension: "/fixture/src/index.ts",
-		notify: e => notices.push(e),
+		notify(e) { notices.push(e); pendingReports.push(e); },
+		resetInbox() { pendingReports.length = 0; },
 		warn: text => warnings.push(text),
 		async open(cwd, mode, id) {
 			opened.push({ mode, id });
@@ -67,5 +69,5 @@ export function fixture() {
 		info.error = error;
 		callbacks.onSettled!(info);
 	};
-	return { swarm, hooks, add, request, settle, live, started, sent, opened, killed, released, notices, warnings };
+	return { swarm, hooks, add, request, settle, live, started, sent, opened, killed, released, notices, pendingReports, warnings };
 }

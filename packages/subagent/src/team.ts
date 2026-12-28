@@ -25,6 +25,8 @@ export interface TeamOptions {
 	persist(definition: Definition): void;
 	announce(id: string, role: string, message: string): void;
 	warn(text: string): void;
+	/** Resolve explicitly selected IDs from the host's own active branch. */
+	context?(ids: readonly string[]): string;
 }
 
 interface Member {
@@ -41,6 +43,7 @@ interface Member {
 	workspace?: Workspace;
 	starting?: Promise<void>;
 	stopping?: Promise<void>;
+	launching?: boolean;
 	reported: boolean;
 	waiting: number;
 }
@@ -147,6 +150,16 @@ export class Team {
 		if (!root.tools.has("invoke_subagent")) throw new Error("Delegation is disabled in this session.");
 		const cwd = caller ? caller.workspace?.cwd : root.cwd;
 		if (!cwd) throw new Error("Caller workspace is not ready.");
+		let handoff: string | undefined;
+		if (args.context_ids) {
+			if (caller) throw new Error("Selected context is only available for direct top-level launches.");
+			if (args.fork) throw new Error("Selected context cannot be combined with fork. Choose one.");
+			if (new Set(args.context_ids).size !== args.context_ids.length) throw new Error("Selected context repeats an entry ID.");
+			if (!this.options.context) throw new Error("Selected context is not available in this session.");
+			const selected = this.options.context(args.context_ids);
+			if (typeof selected !== "string" || !selected.trim()) throw new Error("Selected context is not available in this session.");
+			handoff = selected;
+		}
 		const fork = args.fork ? (caller ? this.pool.get(caller.id)?.sessionFile : root.sessionFile) : undefined;
 		if (args.fork && !fork) throw new Error("Forking needs a saved session from the caller.");
 		if (caller && args.model && args.model !== "inherit" && args.model !== caller.model) {
@@ -160,7 +173,7 @@ export class Team {
 		const batch: Member[] = Array.from({ length: count }, (_, i) => ({
 			id: `sub-${randomBytes(5).toString("hex")}`, parent: caller, depth, type: profile.name,
 			role: count === 1 ? args.role : `${args.role} ${i + 1}/${count}`, model, thinking, ...access,
-			profiles: new Map(profiles), reported: false, waiting: 0,
+			profiles: new Map(profiles), launching: true, reported: false, waiting: 0,
 		}));
 		const rollback = () => Promise.all(batch.map(m => this.stop(m.id)));
 		const abort = () => { void rollback(); };
@@ -168,12 +181,18 @@ export class Team {
 		try {
 			for (const m of batch) {
 				this.members.set(m.id, m);
-				m.starting = this.start(m, args, profile, cwd, fork);
+				m.starting = this.start(m, args, profile, cwd, fork, handoff);
 			}
 			this.changed();
 			await Promise.all(batch.map(m => m.starting));
 			signal?.throwIfAborted();
 			if (batch.some(m => m.stopping)) throw new Error("Launch cancelled.");
+			// Hold replies until the whole batch is committed; a rollback must not announce work.
+			for (const m of batch) m.launching = false;
+			for (const m of batch) {
+				const info = this.pool.get(m.id);
+				if (info && !busy(info)) this.settled(info);
+			}
 			return { started: batch.map(m => this.summary(m)) };
 		} catch (error) {
 			await rollback();
@@ -184,7 +203,7 @@ export class Team {
 		}
 	}
 
-	private async start(m: Member, args: Invocation, profile: Profile, cwd: string, fork?: string) {
+	private async start(m: Member, args: Invocation, profile: Profile, cwd: string, fork?: string, handoff?: string) {
 		m.workspace = await this.options.workspace(cwd, args.workspace ?? "inherit", m.id);
 		if (m.stopping) return;
 		const system = [
@@ -198,7 +217,7 @@ export class Team {
 			id: m.id, cwd: m.workspace.cwd, kind: "subagent", extension, system, tools: m.tools,
 			model: m.model, thinking: m.thinking, mcp: m.mcp, fork,
 			env: { PI_SUBAGENT_ROLE: m.role },
-		}, args.prompt);
+		}, handoff ? `${args.prompt}\n\n${handoff}` : args.prompt);
 	}
 
 	private async manage(caller: Member | undefined, args: Management, signal?: AbortSignal) {
@@ -289,7 +308,7 @@ export class Team {
 
 	private settled(info: WorkerInfo) {
 		const m = this.members.get(info.id);
-		if (!m || m.stopping || m.reported || m.waiting || this.closing) return;
+		if (!m || m.stopping || m.reported || m.waiting || m.launching || this.closing) return;
 		m.reported = true;
 		const text = info.error ? `Worker failed: ${info.error}` : info.text.trim() || "Completed without a text reply.";
 		void this.deliver(m, m.parent, excerpt(text)).catch(error => {

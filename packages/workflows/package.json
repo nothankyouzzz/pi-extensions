@@ -1,0 +1,26 @@
+{
+  "name": "@nothankyouzzz/pi-workflows",
+  "version": "0.1.0",
+  "description": "Standalone verification, risk-based review and simplification skills for Pi",
+  "license": "SEE LICENSE IN LICENSE",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/nothankyouzzz/pi-extensions.git",
+    "directory": "packages/workflows"
+  },
+  "keywords": [
+    "pi-package",
+    "pi-skill"
+  ],
+  "pi": {
+    "skills": [
+      "./skills"
+    ]
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": [
+    "skills"
+  ]
+}

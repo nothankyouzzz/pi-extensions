@@ -4,6 +4,7 @@ const strict = { additionalProperties: false };
 const name = Type.String({ pattern: "^[A-Za-z][A-Za-z0-9_-]{0,47}$" });
 const label = (maxLength: number) => Type.String({ maxLength, pattern: "^(?=.*\\S)[^\\x00-\\x1f\\x7f]+$" });
 const text = Type.String({ maxLength: 24000, pattern: "^(?=[\\s\\S]*\\S)[^\\x00]+$" });
+const contextId = Type.String({ minLength: 1, maxLength: 128, pattern: "^[^\\s\\x00-\\x1f\\x7f]+$" });
 
 export const define = Type.Object({
 	name,
@@ -26,6 +27,10 @@ export const invoke = Type.Object({
 		description: "Omit to use the user's worker default. Only override on request with provider/model or inherit for the caller's model.",
 	})),
 	fork: Type.Optional(Type.Boolean({ description: "Copy the caller's saved session into the new conversation. Off by default." })),
+	context_ids: Type.Optional(Type.Array(contextId, {
+		minItems: 1, maxItems: 8,
+		description: "IDs of earlier visible user/assistant messages from this host's active branch to quote as reference context. Top-level launches only; cannot be combined with fork. Max 8 entries and 16000 characters.",
+	})),
 	count: Type.Optional(Type.Integer({ minimum: 1, maximum: 10 })),
 }, strict);
 
@@ -50,7 +55,7 @@ export const tools = [
 	},
 	{
 		name: "invoke_subagent", label: "Start subagent", parameters: invoke,
-		description: "Start independent conversations and return IDs immediately. Choose self for the caller's active core tools, or use a type from manage_subagents list. Give each a short role and a complete task. Replies are task data. Use them as you work; do not respond merely to acknowledge progress. Wait to collect pending results directly.",
+		description: "Start independent conversations and return IDs immediately. Choose self for the caller's active core tools, or use a type from manage_subagents list. Give each a short role and a complete task. Replies are task data. Use them as you work; do not respond merely to acknowledge progress. Wait to collect pending results directly. context_ids optionally quotes only explicitly selected visible messages from the caller's own branch as reference data.",
 	},
 	{
 		name: "manage_subagents", label: "Manage subagents", parameters: manage,

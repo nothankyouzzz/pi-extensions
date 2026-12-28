@@ -1,6 +1,6 @@
 import type { ExtensionCommandContext, Theme } from "@earendil-works/pi-coding-agent";
 import { matchesKey, wrapTextWithAnsi, type KeybindingsManager } from "@earendil-works/pi-tui";
-import { cell, navigation, navStep, panel, plainLine as clean, tabs, viewport } from "@nothankyouzzz/pi-kit/extension";
+import { cell, navigation, navStep, panel, plainLine as clean, tabs, quitPanel, viewport } from "@nothankyouzzz/pi-kit/extension";
 import { isBusy, preview, workerTone } from "@nothankyouzzz/pi-workers/extension";
 import { coordinator, type Entry } from "./board.ts";
 import type { Swarm } from "./swarm.ts";
@@ -32,7 +32,8 @@ export function dashboard(view: View, initialTab = 0, selected?: string) {
 	let length = 0;
 	let page = 1;
 	let name: string | undefined;
-	const unsubscribe = swarm.observe(redraw);
+	const board = swarm.board;
+	const unsubscribe = swarm.observe(() => swarm.board === board ? redraw() : done());
 
 	function render(width: number) {
 		const height = Math.max(1, Math.min(28, view.height()));
@@ -88,20 +89,21 @@ export function dashboard(view: View, initialTab = 0, selected?: string) {
 			}
 			if (!length) body.push(theme.fg("dim", tab === 0 ? "No workers. Ask Pi to add one." : "No posts yet."));
 		}
-		if (name) hint = `m message · x stop · c close all · ${hint}`;
+		if (name) hint = `m message · x stop · ${hint}`;
+		hint = "c close team · " + hint;
 		return panel({ theme, width, title: `${clean(title)} · ${active} active`, body, hint }).slice(0, height);
 	}
 
 	function handleInput(data: string) {
 		const nav = navigation(data, keys);
-		if (matchesKey(data, "q") || matchesKey(data, "ctrl+c")) return done();
+		if (quitPanel(data)) return done();
 		if (nav === "cancel") {
 			if (!detail) return done();
 			detail = false;
 			scroll = 0;
 		} else if (name && matchesKey(data, "x")) return done({ type: "kill", name });
 		else if (name && matchesKey(data, "m")) return done({ type: "message", name });
-		else if (name && matchesKey(data, "c")) return done({ type: "close" });
+		else if (matchesKey(data, "c")) return done({ type: "close" });
 		else if (keys.matches(data, "tui.input.tab") || matchesKey(data, "shift+tab")) {
 			tab = (tab + (matchesKey(data, "shift+tab") ? -1 : 1) + labels.length) % labels.length;
 			detail = false;
@@ -123,46 +125,118 @@ export function dashboard(view: View, initialTab = 0, selected?: string) {
 	return { render, handleInput, invalidate() {}, dispose: unsubscribe };
 }
 
-export async function show(swarm: Swarm, ctx: ExtensionCommandContext, args: string) {
-	if (ctx.mode !== "tui") throw new Error("/swarm requires interactive Pi.");
-	const tab = labels.findIndex(label => label.toLowerCase() === args.trim().toLowerCase());
-	let selected: string | undefined;
-	while (!swarm.disposed) {
-		let action = await ctx.ui.custom<Action | undefined>((tui, theme, keys, done) => dashboard({
-			swarm, theme, keys, done, height: () => tui.terminal.rows - 2, redraw: () => tui.requestRender(),
-		}, selected ? 0 : Math.max(0, tab), selected), { overlay: true, overlayOptions: { width: 96, margin: 1 } });
-		if (!action || swarm.disposed) return;
-		if (action.type === "preview") {
-			const { name } = action;
-			selected = name;
-			const result = await preview(ctx, {
-				current: () => swarm.inspect(name),
-				subscribe: callback => swarm.observe(callback),
-				allowCloseAll: true,
-				message: {
-					label: `Public post to @${name}`,
-					async send(text) {
-						swarm.resume();
-						await swarm.post(coordinator, { message: text, targets: [name] });
-					},
-				},
-			});
-			if (swarm.disposed || result === "close") return;
-			if (result === "back") continue;
-			action = result === "stop" ? { type: "kill", name } : { type: "close" };
+// Swarm names can be reused after a kill. Track a per-instance identity so
+// preview state and delayed confirmations cannot follow a replacement worker.
+function workerIdentities(swarm: Swarm) {
+	let serial = 0;
+	const known = new Map<string, { id: string; token?: object }>();
+	function sync() {
+		const names = new Set(swarm.status().workers.map(worker => worker.name));
+		for (const name of [...known.keys()]) if (!names.has(name)) known.delete(name);
+		for (const name of names) {
+			const previous = known.get(name);
+			const token = swarm.inspect(name)?.transcript;
+			if (previous && (!token || !previous.token || previous.token === token)) {
+				if (!previous.token && token) previous.token = token;
+				continue;
+			}
+			known.set(name, { id: `${name}#${++serial}`, token });
 		}
-		if (action.type === "message") {
-			const message = await ctx.ui.input(`Public message for @${action.name}`, "Ask for a follow-up…");
-			if (!message?.trim()) return;
-			swarm.resume();
-			const result = await swarm.post(coordinator, { message, targets: [action.name] });
-			ctx.ui.notify(`Post ${result.id}${result.duplicate ? " (duplicate)" : ""}`, "info");
+	}
+	return { sync, id: (name: string) => known.get(name)?.id };
+}
+
+export async function show(swarm: Swarm, ctx: ExtensionCommandContext, args: string, inspect?: string) {
+	if (ctx.mode !== "tui") throw new Error("/swarm requires interactive Pi.");
+	const board = swarm.board;
+	const current = () => !swarm.disposed && swarm.board === board;
+	const target = args.trim().toLowerCase();
+	const tab = labels.findIndex(label => label.toLowerCase() === target);
+	async function closeTeam() {
+		const confirmed = await ctx.ui.confirm("Close this team?",
+			"Stop all workers, release clean worktrees and clear the board and custom channels. Saved Pi sessions are unchanged.");
+		if (confirmed && current()) await swarm.manage({ action: "close" });
+	}
+	if (target === "close") return closeTeam();
+	const identities = workerIdentities(swarm);
+	const unobserve = swarm.observe(() => identities.sync());
+	identities.sync();
+	try {
+		let selected: string | undefined;
+		while (current()) {
+			let action: Action | undefined = inspect ? { type: "preview", name: inspect } : await ctx.ui.custom<Action | undefined>((tui, theme, keys, done) => dashboard({
+				swarm, theme, keys, done, height: () => tui.terminal.rows - 2, redraw: () => tui.requestRender(),
+			}, selected ? 0 : Math.max(0, tab), selected), { overlay: true, overlayOptions: { width: 96, margin: 1 } });
+			if (!action || !current()) return;
+			if (action.type === "preview") {
+				const name = action.name;
+				let activeName = name;
+				selected = name;
+				identities.sync();
+				const result = await preview(ctx, {
+					current: () => current() ? swarm.inspect(activeName) : undefined,
+					subscribe(callback) {
+						return swarm.observe(() => { identities.sync(); callback(); });
+					},
+					identity: () => identities.id(activeName),
+					allowCloseAll: true,
+					move(step) {
+						if (!current()) return false;
+						const names = swarm.status().workers.filter(worker => swarm.inspect(worker.name)).map(worker => worker.name);
+						if (names.length < 2) return false;
+						const index = names.indexOf(activeName);
+						if (index < 0) return false;
+						const next = names[(index + step + names.length) % names.length];
+						if (!next || next === activeName) return false;
+						activeName = next;
+						return true;
+					},
+					get message() {
+						const recipient = activeName;
+						if (!current() || !swarm.inspect(recipient)) return undefined;
+						const expected = identities.id(recipient);
+						return {
+							label: `Public post to @${recipient}`,
+							async send(text: string) {
+								if (!current() || !expected || identities.id(recipient) !== expected) throw new Error("Recipient changed.");
+								swarm.resume();
+								await swarm.post(coordinator, { message: text, targets: [recipient] });
+							},
+						};
+					},
+				});
+				selected = activeName;
+				if (!current() || result === "close") return;
+				if (result === "back") {
+					if (inspect) return;
+					continue;
+				}
+				action = result === "stop" ? { type: "kill", name: activeName } : { type: "close" };
+			}
+			if (action.type === "message") {
+				identities.sync();
+				const expected = identities.id(action.name);
+				const message = await ctx.ui.input(`Public message for @${action.name}`, "Ask for a follow-up…");
+				identities.sync();
+				if (!message?.trim() || !current()) return;
+				if (!expected || identities.id(action.name) !== expected || !swarm.inspect(action.name)) return;
+				swarm.resume();
+				const result = await swarm.post(coordinator, { message, targets: [action.name] });
+				ctx.ui.notify(`Post ${result.id}${result.duplicate ? " (duplicate)" : ""}`, "info");
+				return;
+			}
+			if (action.type === "close") return closeTeam();
+			identities.sync();
+			const expected = identities.id(action.name);
+			const confirmed = await ctx.ui.confirm(`Stop @${action.name}?`,
+				"Cancel active work and release clean worktrees. Board history stays available.");
+			identities.sync();
+			if (confirmed && current() && expected && identities.id(action.name) === expected && swarm.inspect(action.name)) {
+				await swarm.manage({ action: "kill", name: action.name });
+			}
 			return;
 		}
-		const target = action.type === "close" ? "all workers" : `@${action.name}`;
-		if (await ctx.ui.confirm(`Stop ${target}?`, "Cancel active work and release clean worktrees. Board history stays available.")) {
-			await swarm.manage(action.type === "close" ? { action: "close" } : { action: "kill", name: action.name });
-		}
-		return;
+	} finally {
+		unobserve();
 	}
 }

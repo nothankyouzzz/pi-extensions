@@ -16,7 +16,7 @@ async function temporary(t: TestContext) {
 test("user profiles: omitted fields inherit active core, explicit tools narrow it, project definitions stay out", async t => {
 	const dir = await temporary(t);
 	const warnings: string[] = [];
-	assert.deepEqual([...(await profiles(dir, assert.fail)).keys()], ["self"]);
+	assert.deepEqual([...(await profiles(dir, assert.fail)).keys()], ["self", "verifier", "correctness", "compatibility", "tests", "performance", "simplification"]);
 	const agents = join(dir, "agents");
 	await mkdir(agents);
 	await mkdir(join(dir, ".pi", "agents"), { recursive: true });
@@ -29,7 +29,7 @@ test("user profiles: omitted fields inherit active core, explicit tools narrow i
 	await writeFile(join(agents, "invalid.md"), doc("broken", "tools: 5"));
 	await writeFile(join(dir, ".pi", "agents", "project.md"), doc("project"));
 	const found = await profiles(dir, w => warnings.push(w));
-	assert.deepEqual([...found.keys()].sort(), ["editor", "reviewer", "safe", "self", "worker"]);
+	assert.deepEqual([...found.keys()].sort(), ["compatibility", "correctness", "editor", "performance", "reviewer", "safe", "self", "simplification", "tests", "verifier", "worker"]);
 	assert.equal(warnings.length, 2);
 	const names = new Set(["read", "ls", "write", "bash", "custom"]);
 	const core = (name: string) => loadout(found.get(name)!, names, true).tools;
@@ -107,7 +107,7 @@ test("Pi registers only four active schemas, restores definitions by branch and 
 	assert.deepEqual([...tools.keys()], ["define_subagent", "invoke_subagent", "manage_subagents", "send_message"]);
 	const fields: Record<string, string[]> = {
 		define_subagent: ["name", "description", "system_prompt", "enable_write_tools", "enable_subagent_tools", "enable_mcp_tools"],
-		invoke_subagent: ["type_name", "role", "prompt", "workspace", "model", "fork", "count"],
+		invoke_subagent: ["type_name", "role", "prompt", "workspace", "model", "fork", "context_ids", "count"],
 		manage_subagents: ["action", "conversation_ids", "wait_mode", "timeout_ms"],
 		send_message: ["recipient", "message"],
 	};

@@ -3,7 +3,8 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { trackActivity } from "../dist/binding.js";
+import { trackActivity, interactivePool } from "../dist/binding.js";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { callHost, type PoolOptions, type WorkerInfo, type WorkerOptions, WorkerPool } from "../dist/index.js";
 
 test("busy count is scoped to a pool and changes only at work boundaries", () => {
@@ -19,6 +20,20 @@ test("busy count is scoped to a pool and changes only at work boundaries", () =>
 	update("first", "stopped");
 	assert.deepEqual(counts, [1, 2, 1, 0]);
 	assert.equal(updates, 105);
+});
+
+test("interactive workers publish transitions but never stream private content to the activity bus", () => {
+	const stream: unknown[] = [], slots: unknown[] = [];
+	const pi = { events: { emit: (_: string, value: unknown) => stream.push(value) } } as unknown as ExtensionAPI;
+	const ctx = { mode: "tui", ui: { setStatus: (_: string, v: unknown) => slots.push(v) } } as unknown as ExtensionContext;
+	const options = interactivePool(pi, ctx, "swarm", { onRequest: async () => {} });
+	assert.ok(options.capturePreview);
+	for (const state of ["starting", "working", "working", "idle", "stopped"] as const) {
+		options.onChange!({ id: "reader", state, text: "private", events: ["private"], cwd: "/private/path" });
+	}
+	assert.equal(stream.length, 4);
+	assert.doesNotMatch(JSON.stringify(stream), /private/);
+	assert.deepEqual(slots, ["swarm 1", undefined]);
 });
 
 function gate() {

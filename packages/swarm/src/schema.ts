@@ -9,7 +9,7 @@ export const batchSize = 8;
 export const messageSize = 4000;
 const id = Type.String({ minLength: 1, maxLength: 33 });
 const channel = Type.Optional(id);
-const since = Type.Optional(Type.Integer({ minimum: 0, description: "Exclusive global message ID" }));
+const since = Type.Optional(Type.Integer({ minimum: 0, description: "Exclusive message ID in this team (reset after close)" }));
 const strict = { additionalProperties: false };
 const participant = {
 	name: Type.Optional(id),
@@ -18,7 +18,8 @@ const participant = {
 };
 
 export const workerSchema = Type.Object({
-	action: StringEnum(["status", "channel"]),
+	action: StringEnum(["status", "channel", "task_list", "task_claim", "task_complete"]),
+	task_id: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
 	...participant,
 }, strict);
 
@@ -33,13 +34,19 @@ export const swarmSchema = Type.Object({
 	model: Type.Optional(Type.String({ minLength: 1, maxLength: 256, description: "For add, omit to use the user's worker default; override only on request. For model changes, specify a provider/model ID." })),
 	agent: Type.Optional(id),
 	workspace: Type.Optional(StringEnum(["inherit", "share", "branch"])),
+	share_tasks: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 64 }), {
+		minItems: 1, maxItems: 40, uniqueItems: true, description: "Opt in to shared pi-tasks IDs. Workers may list these titles, claim a pending item and complete their own.",
+	})),
+	context_ids: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 128 }), {
+		minItems: 1, maxItems: 8, uniqueItems: true, description: "Selected active-branch user/assistant entry IDs for add. Never combine with fork.",
+	})),
 	fork: Type.Optional(Type.Boolean({ description: "Copy coordinator session context on first start (default false)" })),
 	title: Type.Optional(Type.String({ maxLength: 100 })),
 	all: Type.Optional(Type.Boolean()),
 	channels: Type.Optional(Type.Array(id, { maxItems: 16 })),
 	op: Type.Optional(StringEnum(["create", "archive", "subscribe", "unsubscribe", "list"])),
 	topic: Type.Optional(Type.String({ maxLength: 256 })),
-	summary: Type.Optional(Type.String({ maxLength: 1000 })),
+	summary: Type.Optional(Type.String({ maxLength: 1000, description: "On close, return only in the result. On archive, post in that channel." })),
 }, strict);
 
 export const postSchema = Type.Object({

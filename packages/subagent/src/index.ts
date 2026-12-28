@@ -1,8 +1,8 @@
 import { getAgentDir, truncateHead, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { offerActivityPanel } from "@nothankyouzzz/pi-contracts/activity";
 import { isWorker } from "@nothankyouzzz/pi-contracts";
 import { plainLine } from "@nothankyouzzz/pi-kit/extension";
-import { callHost, WorkerPool, bindWorkerScope, trackActivity, openWorkspace, workerInbox, workerModel } from "@nothankyouzzz/pi-workers/extension";
-import { statusline } from "@nothankyouzzz/pi-contracts/statusline";
+import { callHost, WorkerPool, bindWorkerScope, interactivePool, selectedContext, openWorkspace, workerInbox, workerModel } from "@nothankyouzzz/pi-workers/extension";
 import { Value } from "typebox/value";
 import { availableTools, profiles } from "./profiles.ts";
 import { define, tools } from "./protocol.ts";
@@ -58,8 +58,8 @@ export function bindHost(pi: ExtensionAPI, deps: Pick<TeamOptions, "pool" | "wor
 		}
 		team = new Team({
 			workspace: deps.workspace, profiles: types, warn,
-			pool: options => deps.pool(ctx.mode !== "tui" ? options : trackActivity({ ...options, capturePreview: true }, count =>
-				statusline.publish(ctx, "subagents", count ? `agents ${count}` : undefined))),
+			context: ids => selectedContext(ctx.sessionManager, ids),
+			pool: options => deps.pool(interactivePool(pi, ctx, "subagents", options)),
 			root: () => {
 				if (!ctx.isProjectTrusted()) throw new Error("Review the project and use /trust in Pi before starting subagents.");
 				return {
@@ -83,6 +83,9 @@ export function bindHost(pi: ExtensionAPI, deps: Pick<TeamOptions, "pool" | "wor
 	register(pi, async (action, data, signal) => {
 		if (!team) throw new Error("Subagent session is not ready.");
 		return team.request(action, data, signal);
+	});
+	offerActivityPanel(pi, "subagents", async (ctx, id) => {
+		if (team?.inspect(id)) await show(team, ctx, id);
 	});
 	pi.registerCommand("subagents", {
 		description: "Inspect subagent conversations or stop a worker tree",

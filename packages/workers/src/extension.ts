@@ -2,8 +2,9 @@
 // components on the host's theme/keybinding instance and honor /reload.
 // Standalone Node consumers keep using the compiled ESM entry points.
 export { callHost, WorkerPool } from "./index.ts";
-export { bindWorkerScope, trackActivity } from "./binding.ts";
+export { bindWorkerScope, trackActivity, interactivePool } from "./binding.ts";
 export { workerInbox } from "./inbox.ts";
+export { selectedContext } from "./handoff.ts";
 export { available, resolveModelId, workerModel } from "./launch.ts";
 export { readProfile, readers, writers } from "./profile.ts";
 export { openWorkspace } from "./workspace.ts";

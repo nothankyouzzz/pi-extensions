@@ -71,6 +71,8 @@ The projection keeps up to 80 recent entries and about 192,000 UTF-16 code units
 
 `workerInbox(pi, customType)` from `@nothankyouzzz/pi-workers/inbox` delivers reports to an active host at the turn boundary, after tool results and before its next request. Call `send(ctx, text)` for a report, `settled(aborted)` at settlement, and `reset()` before replacing a session or branch. One batch requests at most one continuation and never changes the user's steering or follow-up preferences. Idle reports can wake the host.
 
+Use `selectedContext(source, ids)` from `/extension` to quote 1–8 visible user or assistant entries on the active branch as reference text (16,000 UTF-16 units total). This does not fork or share the whole session. `interactivePool` publishes a bounded stream of state transitions and footer counts without including responses or prompts.
+
 ## Worker
 
 Use `bindWorkerScope(pi, kind)` from `@nothankyouzzz/pi-workers/binding` only in worker mode. Register child tools only if it returns a set of allowed names. The runtime binds `PI_TEAM_KIND`, `PI_TEAM_ID` and `PI_TEAM_TOOLS` at process creation. A worker tool can `await callHost("report", text, signal)` using its execution signal. Return JSON-serializable values from the host. Calls are concurrent and use a dedicated Node IPC channel, independent of Pi RPC stdin/stdout. Cancellation, host disconnect, or the 15-minute call deadline rejects the call. Host handlers must honor their signal; cancellation cannot undo side effects.

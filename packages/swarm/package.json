@@ -11,11 +11,15 @@
   },
   "keywords": [
     "pi-package",
-    "pi-extension"
+    "pi-extension",
+    "pi-skill"
   ],
   "pi": {
     "extensions": [
       "./src/index.ts"
+    ],
+    "skills": [
+      "./skills"
     ]
   },
   "peerDependencies": {
@@ -28,7 +32,8 @@
     "access": "public"
   },
   "files": [
-    "src"
+    "src",
+    "skills"
   ],
   "dependencies": {
     "@nothankyouzzz/pi-kit": "workspace:^",

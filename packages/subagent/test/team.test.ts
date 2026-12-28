@@ -142,6 +142,35 @@ test("failed batches roll back every workspace and suppress stale notifications"
 	assert.equal(pool.closed, 1);
 });
 
+test("a batch holds fast replies until commit so rollback announces nothing", async () => {
+	const { team, pool, released, replies } = setup();
+	const start = pool.start.bind(pool);
+	let calls = 0;
+	pool.start = async options => {
+		calls++;
+		await start(options);
+		if (calls === 1) pool.settle(options.id, "early answer");
+	};
+	pool.failStart = 2;
+	await assert.rejects(team.request(invoke, { ...task, count: 2 }), /Startup rejected/);
+	assert.deepEqual(replies, []);
+	assert.equal(pool.starts.length, 2);
+	assert.deepEqual(new Set(released), new Set(pool.starts.map(worker => worker.id)));
+	assert.equal(team.rows().length, 0);
+	await team.close();
+
+	const committed = setup();
+	const committedStart = committed.pool.start.bind(committed.pool);
+	committed.pool.start = async options => {
+		await committedStart(options);
+		committed.pool.settle(options.id, "quick answer");
+	};
+	const result = await committed.team.request(invoke, task) as { started: unknown[] };
+	assert.equal(result.started.length, 1);
+	assert.deepEqual(committed.replies, ["quick answer"]);
+	await committed.team.close();
+});
+
 test("shutdown and cancellation during workspace preparation release late resources without spawning", async () => {
 	let resolve!: () => void;
 	const pending = new Promise<void>(done => { resolve = done; });

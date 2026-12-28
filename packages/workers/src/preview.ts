@@ -9,7 +9,8 @@ import {
 	Editor, matchesKey, truncateToWidth,
 	type Component, type KeybindingsManager, type TUI, type TuiMouseEvent,
 } from "@earendil-works/pi-tui";
-import { navigation, navStep, pair, shortPath, viewport } from "@nothankyouzzz/pi-kit/extension";
+import { shortPath } from "@nothankyouzzz/pi-kit/format";
+import { navigation, navStep, pair, quitPanel, viewport } from "@nothankyouzzz/pi-kit/extension";
 import { answerText, plain, type TranscriptItem, type TranscriptView } from "./transcript.ts";
 
 export interface Conversation {
@@ -28,8 +29,20 @@ export type PreviewAction = "back" | "close" | "stop" | "closeAll";
 export interface Source {
 	current(): Conversation | undefined;
 	subscribe(refresh: () => void): () => void;
+	/** Read on demand: switching can change the label or remove permission for the editor. */
 	message?: { label: string; send(text: string): Promise<void> };
 	allowCloseAll?: boolean;
+	/** Stable identity of this recipient. It changes on replacement, never on state updates. */
+	identity?(): string | undefined;
+	/** Move to an adjacent existing peer. Return true only when the identity changed. */
+	move?(step: -1 | 1): boolean;
+}
+
+interface RecipientState {
+	start: number;
+	notice: string;
+	draft: string;
+	composing: boolean;
 }
 
 interface Screen {
@@ -102,12 +115,17 @@ export function conversation(source: Source, screen: Screen) {
 	let stream: AssistantMessageComponent | undefined;
 	let last = "";
 	const expandKey = keyText("app.tools.expand");
+	const switchKey = keyText("tui.input.tab") || "Tab";
 	let start = Infinity, page = 1, total = 0;
 	let tools: { row: number; height: number; tool: ToolExecutionComponent }[] = [];
 	let editor: Editor | undefined;
 	let sending = false;
 	let notice = "";
 	let closed = false;
+	const states = new Map<string, RecipientState>();
+	const key = () => source.identity?.() ?? source.current()?.title ?? "";
+	let active = key();
+	let switching = false;
 
 	function close(action: PreviewAction) {
 		if (closed) return;
@@ -117,6 +135,8 @@ export function conversation(source: Source, screen: Screen) {
 	const refresh = () => {
 		if (closed) return;
 		if (!source.current()) return close("back");
+		// A replacement worker reusing the old name is a different recipient.
+		if (!switching && source.identity && key() !== active) return close("back");
 		tui.requestRender();
 	};
 	const unsubscribe = source.subscribe(refresh);
@@ -127,6 +147,7 @@ export function conversation(source: Source, screen: Screen) {
 		editor = undefined;
 		stream = undefined;
 		tools = [];
+		states.clear();
 		cached = new WeakMap();
 	}
 
@@ -135,40 +156,96 @@ export function conversation(source: Source, screen: Screen) {
 		refresh();
 	}
 
-	function compose() {
+	function edit(initial = "") {
 		const message = source.message;
-		if (!message || sending) return;
-		notice = "";
-		editor = new Editor(tui, { borderColor: s => theme.fg("accent", s), selectList: getSelectListTheme() });
-		editor.onSubmit = async text => {
-			if (!text.trim() || sending || closed) return;
+		if (!message || sending || closed) return;
+		const recipient = active;
+		const instance = new Editor(tui, { borderColor: s => theme.fg("accent", s), selectList: getSelectListTheme() });
+		instance.onSubmit = async text => {
+			if (!text.trim() || sending || closed || editor !== instance) return;
 			sending = true;
 			editor = undefined;
 			notice = "Sending…";
 			start = Infinity;
 			try {
 				await message.send(text);
-				notice = "";
+				if (!closed && active === recipient) notice = "";
 			} catch (error) {
-				notice = label(error instanceof Error ? error.message : "Message failed");
+				if (!closed && active === recipient) notice = label(error instanceof Error ? error.message : "Message failed");
 			} finally {
 				sending = false;
 				refresh();
 			}
 		};
+		if (initial) instance.setText(initial);
+		editor = instance;
+	}
+
+	function restore(recipient: string) {
+		const saved = states.get(recipient);
+		start = saved?.start ?? Infinity;
+		notice = saved?.notice ?? "";
+		editor = undefined;
+		stream = undefined;
+		last = "";
+		tools = [];
+		cached = new WeakMap();
+		if (saved?.composing && source.message) edit(saved.draft);
+	}
+
+	function switchTo(step: -1 | 1) {
+		const before = active;
+		if (closed || sending || !source.move) return false;
+		switching = true;
+		let moved = false;
+		try {
+			moved = source.move(step);
+		} catch (error) {
+			notice = label(error instanceof Error ? error.message : "Switch failed");
+			return false;
+		} finally {
+			switching = false;
+		}
+		if (!moved) return false;
+		const next = key();
+		if (!next || next === before) return false;
+		states.set(before, {
+			start, notice, composing: !!editor,
+			draft: editor ? editor.getExpandedText() : "",
+		});
+		active = next;
+		restore(next);
+		refresh();
+		return true;
+	}
+
+	function compose() {
+		if (!source.message || sending) return;
+		notice = "";
+		edit();
 		refresh();
 	}
 
 	function handleInput(data: string) {
 		if (closed) return;
+		if (source.move && !sending) {
+			const step = keys.matches(data, "tui.input.tab") ? 1 : matchesKey(data, "shift+tab") ? -1 : 0;
+			if (step) {
+				if (!switchTo(step)) refresh();
+				return;
+			}
+		}
 		if (editor) {
-			if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) editor = undefined;
-			else editor.handleInput(data);
+			if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) {
+				editor = undefined;
+				const saved = states.get(active);
+				if (saved) states.set(active, { ...saved, draft: "", composing: false });
+			} else editor.handleInput(data);
 			return refresh();
 		}
+		if (quitPanel(data)) return close("close");
 		const nav = navigation(data, keys);
 		if (nav === "cancel" || nav === "confirm") return close("back");
-		if (matchesKey(data, "q") || matchesKey(data, "ctrl+c")) return close("close");
 		if (matchesKey(data, "x")) return close("stop");
 		if (matchesKey(data, "c") && source.allowCloseAll) return close("closeAll");
 		if (matchesKey(data, "m")) return compose();
@@ -251,7 +328,8 @@ export function conversation(source: Source, screen: Screen) {
 			if (editor) editor.focused = this.focused;
 			const input = editor ? editor.render(Math.max(16, width)) : [];
 			const compact = height < 7;
-			const tail = editor ? [theme.fg("accent", " " + source.message!.label + " · Enter send · Esc cancel"), ...input] :
+			const message = source.message;
+			const tail = editor ? [theme.fg("accent", " " + (message?.label ?? "Message") + " · Enter send · Esc cancel"), ...input] :
 				compact ? [] : [rule, "", rule];
 			if (height >= 7) tail.push(footer);
 			page = Math.max(1, height - 1 - tail.length);
@@ -264,7 +342,8 @@ export function conversation(source: Source, screen: Screen) {
 				const position = start === Infinity ? "" : `${range.end}/${total} · End follow`;
 				const actions = ["Esc back"];
 				if (position) actions.push(position);
-				if (source.message) actions.push("m message");
+				if (source.move) actions.push(switchKey + " switch");
+				if (message) actions.push("m message");
 				actions.push((expandKey || "Ctrl+O") + " tools", "↑↓ scroll", "x stop", "q close");
 				tail[1] = theme.fg("muted", " " + (notice || actions.join(width < 64 ? "  " : "   ")));
 			}

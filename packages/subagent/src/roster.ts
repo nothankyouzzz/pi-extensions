@@ -1,6 +1,6 @@
 import type { ExtensionCommandContext, Theme } from "@earendil-works/pi-coding-agent";
 import { matchesKey, type KeybindingsManager } from "@earendil-works/pi-tui";
-import { cell, navigation, navStep, panel, plainLine, viewport } from "@nothankyouzzz/pi-kit/extension";
+import { cell, navigation, navStep, panel, plainLine, quitPanel, viewport } from "@nothankyouzzz/pi-kit/extension";
 import { preview, workerTone } from "@nothankyouzzz/pi-workers/extension";
 import type { Row, Team } from "./team.ts";
 
@@ -48,7 +48,7 @@ export function roster(team: Pick<Team, "rows" | "stop" | "subscribe" | "lifetim
 			const command = navigation(data, keys);
 			const rows = team.rows();
 			const index = current(rows);
-			if (matchesKey(data, "q") || matchesKey(data, "ctrl+c")) return close();
+			if (quitPanel(data)) return close();
 			if (confirm) {
 				if (matchesKey(data, "y")) void team.stop(confirm);
 				confirm = undefined;
@@ -84,30 +84,58 @@ export function roster(team: Pick<Team, "rows" | "stop" | "subscribe" | "lifetim
 	};
 }
 
-export async function show(team: Team, ctx: ExtensionCommandContext) {
+export async function show(team: Team, ctx: ExtensionCommandContext, inspect?: string) {
 	const { signal } = team.lifetime;
 	let selected: string | undefined;
 	while (!signal.aborted) {
-		const id = await ctx.ui.custom<string | undefined>((tui, theme, keys, done) => roster(team, {
+		const id = inspect ?? await ctx.ui.custom<string | undefined>((tui, theme, keys, done) => roster(team, {
 			theme, keys, render: () => tui.requestRender(), close: done, height: () => tui.terminal.rows - 2,
 		}, selected), { overlay: true, overlayOptions: { width: 90, margin: 1 } });
 		if (!id || signal.aborted) return;
 		selected = id;
 		const row = team.inspect(id);
 		if (!row) continue;
+		let activeId = id;
 		const result = await preview(ctx, {
-			current: () => team.inspect(id),
+			current: () => signal.aborted ? undefined : team.inspect(activeId),
 			subscribe(refresh) {
 				const off = team.subscribe(refresh);
 				signal.addEventListener("abort", refresh, { once: true });
 				return () => { off(); signal.removeEventListener("abort", refresh); };
 			},
-			message: row.parent ? undefined : {
-				label: "Message " + plainLine(row.role),
-				async send(message) { await team.request("send_message", { recipient: id, message }); },
+			identity: () => activeId,
+			move(step) {
+				if (signal.aborted) return false;
+				const rows = team.rows();
+				if (rows.length < 2) return false;
+				const index = rows.findIndex(item => item.id === activeId);
+				if (index < 0) return false;
+				const next = rows[(index + step + rows.length) % rows.length];
+				if (!next || next.id === activeId) return false;
+				activeId = next.id;
+				return true;
+			},
+			// Read on access so switching updates the label and keeps nested workers read-only.
+			get message() {
+				const recipient = activeId;
+				if (signal.aborted) return undefined;
+				const current = team.rows().find(item => item.id === recipient);
+				if (!current || current.parent) return undefined;
+				return {
+					label: "Message " + plainLine(current.role),
+					async send(message: string) {
+						if (signal.aborted) throw new Error("Conversation closed.");
+						const still = team.rows().find(item => item.id === recipient);
+						if (!still || still.parent) throw new Error("Conversation closed.");
+						await team.request("send_message", { recipient, message });
+					},
+				};
 			},
 		});
+		const target = activeId;
 		if (result === "close" || signal.aborted) return;
-		if (result === "stop" && await ctx.ui.confirm(`Stop ${id}?`, "This also stops its descendants.")) await team.stop(id);
+		if (result === "stop" && await ctx.ui.confirm(`Stop ${target}?`, "This also stops its descendants.")) await team.stop(target);
+		if (inspect) return;
+		selected = target;
 	}
 }

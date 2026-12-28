@@ -21,6 +21,20 @@ test("batch reserves unique names and sends disjoint tasks to parallel worktrees
 	assert.equal(started[0].config.fork, undefined);
 });
 
+test("only specifically authorized runs can access shared tasks through host-bound identity", async () => {
+	const { swarm, add, request, started, settle } = fixture();
+	await add("other");
+	await assert.rejects(request("other", "swarm", { action: "task_list" }), /No task IDs/);
+	const input = { action: "add" as const, name: "test", brief: "review", share_tasks: ["t1"] };
+	await assert.rejects(swarm.manage(input, { launch }), /pi-tasks/);
+	await swarm.manage(input, { launch: { ...launch, context: "quoted reference", shared: (...args) => args } });
+	assert.match(started[1].task, /quoted reference/);
+	assert.deepEqual(await request("test", "swarm", { action: "task_claim", name: "other", task_id: "t1" }),
+		["test", ["t1"], "claim", "t1"]);
+	settle("test");
+	await assert.rejects(request("test", "swarm", { action: "task_list" }), /active worker/);
+});
+
 test("worker IPC binds identity, enforces permissions and rejects malformed payloads", async () => {
 	const { swarm, add, request, settle } = fixture();
 	await add("runner");

@@ -321,6 +321,15 @@ importers:
         specifier: workspace:^
         version: link:../workers
 
+  packages/tasks:
+    dependencies:
+      '@nothankyouzzz/pi-contracts':
+        specifier: workspace:^
+        version: link:../contracts
+      '@nothankyouzzz/pi-kit':
+        specifier: workspace:^
+        version: link:../kit
+
   packages/workers:
     dependencies:
       '@nothankyouzzz/pi-contracts':
@@ -329,6 +338,8 @@ importers:
       '@nothankyouzzz/pi-kit':
         specifier: workspace:^
         version: link:../kit
+
+  packages/workflows: {}
 
 packages:
 

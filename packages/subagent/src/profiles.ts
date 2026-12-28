@@ -4,6 +4,8 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { readProfile, readers, writers } from "@nothankyouzzz/pi-workers/extension";
 import { Value } from "typebox/value";
 import { define, type Definition } from "./protocol.ts";
+import { reviewers } from "./reviewers.ts";
+import { verifier } from "./verifier.ts";
 
 export interface Profile extends Definition {
 	model?: string;
@@ -30,7 +32,8 @@ async function loadProfile(path: string): Promise<Profile> {
 
 /** Only the configured user directory. Never walk upwards from a working directory. */
 export async function profiles(agentDir: string, warn: (message: string) => void) {
-	const result = new Map<string, Profile>([[self.name, self]]);
+	const result = new Map<string, Profile>([self, verifier, ...reviewers].map(profile => [profile.name, profile]));
+	const userDefined = new Set<string>();
 	const dir = join(agentDir, "agents");
 	const entries = await readdir(dir, { withFileTypes: true }).catch(error => {
 		if (error.code !== "ENOENT") warn(`Cannot read ${dir}: ${error.message}`);
@@ -41,7 +44,8 @@ export async function profiles(agentDir: string, warn: (message: string) => void
 		const path = join(dir, file.name);
 		try {
 			const profile = await loadProfile(path);
-			if (result.has(profile.name)) throw new Error(`Duplicate agent ${profile.name}`);
+			if (userDefined.has(profile.name)) throw new Error(`Duplicate agent ${profile.name}`);
+			userDefined.add(profile.name);
 			result.set(profile.name, profile);
 		} catch (error) {
 			warn(`Skipping ${file.name}: ${error instanceof Error ? error.message : String(error)}`);

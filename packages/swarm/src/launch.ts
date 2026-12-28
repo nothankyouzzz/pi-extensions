@@ -1,4 +1,5 @@
-import { workerModel, readProfile, readers, writers } from "@nothankyouzzz/pi-workers/extension";
+import { selectedContext, workerModel, readProfile, readers, writers } from "@nothankyouzzz/pi-workers/extension";
+import type { TaskAccess } from "@nothankyouzzz/pi-contracts/tasks";
 import { join } from "node:path";
 import { getAgentDir, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { coordinator, key } from "./board.ts";
@@ -11,6 +12,8 @@ export interface Launch {
 	instructions?: string;
 	fork?: string;
 	thinking?: string;
+	context?: string;
+	shared?: TaskAccess;
 }
 
 export function assignments(input: Management, nextName: () => string) {
@@ -55,10 +58,12 @@ const collaboration = new Set(["swarm", "read_board", "post_message"]);
 
 export async function launch(ctx: ExtensionContext, active: string[], input: Management, agentDir = getAgentDir()): Promise<Launch> {
 	if (!ctx.isProjectTrusted()) throw new Error("Trust this project before starting workers.");
+	if (input.context_ids && input.fork) throw new Error("Choose context_ids or fork, not both.");
+	const context = input.context_ids ? selectedContext(ctx.sessionManager, input.context_ids) : undefined;
 	const fork = input.fork ? ctx.sessionManager.getSessionFile() : undefined;
 	if (input.fork && !fork) throw new Error("Forking needs a saved session.");
 	const agent = input.agent ? await template(join(agentDir, "agents"), input.agent) : undefined;
 	const { model, thinking } = workerModel(ctx, agentDir, input.model, agent?.model);
 	const tools = active.filter(t => collaboration.has(t) || (core.has(t) && (!agent?.tools || agent.tools.includes(t))));
-	return { cwd: ctx.cwd, tools, model, thinking, fork, instructions: agent?.instructions };
+	return { cwd: ctx.cwd, tools, model, thinking, fork, instructions: agent?.instructions, ...(context && { context }) };
 }
