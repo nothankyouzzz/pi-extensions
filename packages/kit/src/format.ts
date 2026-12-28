@@ -1,3 +1,13 @@
+import { homedir } from "node:os";
+import { isAbsolute, relative, sep } from "node:path";
+
+export function shortPath(dir: string, home = homedir()) {
+	if (!dir) return dir;
+	const path = relative(home, dir);
+	if (isAbsolute(path) || path === ".." || path.startsWith(".." + sep)) return dir;
+	return path ? "~" + sep + path : "~";
+}
+
 /** Compact amounts are for display. Keep the underlying measurements numeric. */
 export function tokens(count: number): string {
 	if (!Number.isFinite(count) || count < 0) return "-";

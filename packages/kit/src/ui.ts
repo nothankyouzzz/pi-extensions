@@ -1,9 +1,14 @@
-import type { ExtensionCommandContext, Theme } from "@earendil-works/pi-coding-agent";
-import { matchesKey, truncateToWidth, visibleWidth, type KeybindingsManager, type KeyId } from "@earendil-works/pi-tui";
+import type { ExtensionCommandContext, Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
+import { matchesKey, stripTerminalSequences, truncateToWidth, visibleWidth, type KeybindingsManager, type KeyId } from "@earendil-works/pi-tui";
 
 // Preserve SGR colors, but not embedded newlines or cursor controls.
 export function singleLine(text: string): string {
 	return text.replace(/\x1b(?!\[[0-9;:]*m)|[\x00-\x1a\x1c-\x1f\x7f-\x9f]/g, " ").trim();
+}
+
+/** For externally supplied labels and values. The view owns their styling. */
+export function plainLine(text: string): string {
+	return singleLine(stripTerminalSequences(text));
 }
 
 /** Fixed terminal columns, not JS string length. Input may contain SGR colors. */
@@ -12,6 +17,15 @@ export function cell(text: string, width: number, align: "left" | "right" = "lef
 	if (align === "left") return truncateToWidth(text, width, "…", true);
 	const value = truncateToWidth(text, width, "…");
 	return " ".repeat(Math.max(0, width - visibleWidth(value))) + value;
+}
+
+/** Right-align a value after a flexible label. By default keep the value
+ * on tiny screens. Set minLeft to drop the value (e.g. a hint) instead. */
+export function pair(left: string, right: string, width: number, minLeft = 0): string {
+	const room = width - visibleWidth(right) - 1;
+	if (minLeft && room < minLeft) return truncateToWidth(left, width, "…");
+	if (room < 1) return cell(right, width);
+	return cell(left, room) + " " + right;
 }
 
 /** A single flexible column consumes the space left by the fixed columns.
@@ -39,6 +53,17 @@ export function meter(fraction: number, width: number): string {
 	return "█".repeat(full) + "░".repeat(size - full);
 }
 
+/** A comparison, not a percent. A tiny positive value still gets a mark,
+ * a measured zero gets an empty track and missing data gets no track. */
+export function relativeBar(theme: Theme, color: ThemeColor, value: number | undefined, peak: number, width: number) {
+	if (width <= 0) return "";
+	if (value === undefined) return " ".repeat(width);
+	const ratio = peak > 0 ? Math.min(1, Math.max(0, value / peak)) : 0;
+	const count = Math.round(ratio * width);
+	const fill = count ? "━".repeat(count) : ratio ? "╸" : "";
+	return theme.fg(color, fill) + theme.fg("borderMuted", "·".repeat(width - fill.length));
+}
+
 export function viewport(length: number, offset: number, height: number) {
 	const size = Math.max(0, height);
 	const start = Math.max(0, Math.min(offset, length - size));
@@ -55,6 +80,17 @@ export function navigation(data: string, keys: Pick<KeybindingsManager, "matches
 	if (matchesKey(data, "pageDown")) return "pageDown";
 	if (matchesKey(data, "pageUp")) return "pageUp";
 	return undefined;
+}
+
+/** The caller owns wrapping, selection and scroll bounds. */
+export function navStep(command: ReturnType<typeof navigation>, page: number): number {
+	switch (command) {
+		case "up": return -1;
+		case "down": return 1;
+		case "pageUp": return -page;
+		case "pageDown": return page;
+		default: return 0;
+	}
 }
 
 interface Panel {
@@ -81,11 +117,34 @@ export function panel({ theme, width, title, body, hint }: Panel): string[] {
 	];
 }
 
+interface ReportPage {
+	rows: string[];
+	/** Pin a column heading as its table scrolls. Indices are zero-based, end exclusive. */
+	headers?: { index: number; end: number }[];
+	/** First row of each record, so toggling details can keep the same record visible. */
+	anchors?: number[];
+}
+
+function pinnedHeader(view: ReportPage, start: number, height: number) {
+	if (height < 2) return;
+	return view.headers?.find(h => h.index < start && start + 1 < h.end);
+}
+
+function keepRecord(old: ReportPage, view: ReportPage, offset: number, oldHeight: number, height: number) {
+	if (!old.anchors || !view.anchors) return offset;
+	const first = offset + (pinnedHeader(old, offset, oldHeight) ? 1 : 0);
+	const index = old.anchors.findLastIndex(row => row <= first);
+	const row = view.anchors[index];
+	if (row === undefined) return offset;
+	const header = height > 1 && view.headers?.some(h => row > h.index && row < h.end);
+	return header ? row - 1 : row;
+}
+
 interface Report {
 	width: number;
 	maxRows?: number;
 	title(): string;
-	rows(theme: Theme, width: number): string[];
+	rows(theme: Theme, width: number): string[] | ReportPage;
 	/** Immutable identity changing when report data changes (not on scroll). */
 	revision?(): unknown;
 	actions?: readonly { key: KeyId; label: string; run(): void }[];
@@ -95,45 +154,66 @@ interface Report {
  * No global listeners. Editors keep their own focus and submission semantics. */
 export async function showReport(ctx: ExtensionCommandContext, report: Report) {
 	await ctx.ui.custom<void>((tui, theme, keys, done) => {
-		let offset = 0, page = 1;
-		let cached: { width: number; revision: unknown; rows: string[] } | undefined;
+		let offset = 0, page = 1, dirty = false;
+		let cached: (ReportPage & { width: number; revision: unknown }) | undefined;
 		return {
-			invalidate() { cached = undefined; },
+			invalidate() { dirty = true; },
 			handleInput(data) {
 				const command = navigation(data, keys);
 				if (command === "cancel" || command === "confirm" || matchesKey(data, "q")) return done();
-				if (command === "up") offset--;
-				else if (command === "down") offset++;
-				else if (command === "pageUp") offset -= page;
-				else if (command === "pageDown") offset += page;
+				const step = navStep(command, cached?.headers?.length ? Math.max(1, page - 1) : page);
+				if (step) offset += step;
+				else if (matchesKey(data, "home")) offset = 0;
+				else if (matchesKey(data, "end")) offset = Infinity;
 				else {
 					const action = report.actions?.find(item => matchesKey(data, item.key));
 					if (!action) return;
 					action.run();
-					cached = undefined;
+					dirty = true;
 				}
 				tui.requestRender();
+			},
+			handleMouse(event) {
+				if (event.type !== "wheel" || !event.wheelDelta) return;
+				offset += event.wheelDelta;
+				return { handled: true, render: true };
 			},
 			render(width) {
 				if (width <= 0) return [];
 				const height = Math.max(1, tui.terminal.rows - 2);
 				const framed = width >= 8 && height >= 4;
 				const inner = framed ? width - 4 : width;
+				const previous = cached;
 				const revision = report.revision?.();
-				if (!cached || cached.width !== inner || cached.revision !== revision) {
-					cached = { width: inner, revision, rows: report.rows(theme, inner) };
+				if (dirty || !cached || cached.width !== inner || cached.revision !== revision) {
+					dirty = false;
+					const view = report.rows(theme, inner);
+					cached = { width: inner, revision, ...(Array.isArray(view) ? { rows: view } : view) };
 				}
-				const { rows } = cached;
-				page = Math.min(report.maxRows ?? Infinity, framed ? height - 3 : height);
+				const { rows, headers } = cached;
+				const divider = framed && height >= 12 && !!headers;
+				const capacity = Math.min(report.maxRows ?? Infinity, framed ? height - (divider ? 4 : 3) : height);
+				if (previous && previous !== cached && previous.revision === revision) {
+					offset = keepRecord(previous, cached, offset, page, capacity);
+				}
+				page = capacity;
 				const { start, end } = viewport(rows.length, offset, page);
 				offset = start;
 				const body = rows.slice(start, end);
+				const pin = pinnedHeader(cached, start, page);
+				if (pin) body[0] = rows[pin.index];
 				if (!framed) return body.map(line => truncateToWidth(line, width, "…"));
 				const more = rows.length > page;
-				const hint = [
-					...(more ? [`${start + 1}-${end}/${rows.length}`, "↑↓ scroll", "PgUp/PgDn"] : []),
-					"Esc close", ...(report.actions ?? []).map(action => action.key + " " + action.label),
-				].join(" · ");
+				if (divider) body.push(theme.fg("borderMuted", "─".repeat(inner)));
+				const controls = (report.actions ?? []).map(action => action.key + " " + action.label);
+				const hints = [
+					...(more ? [`${start + 1}–${end}/${rows.length}`, "↑↓ scroll", "PgUp/PgDn"] : []),
+					...controls, "Esc close",
+				];
+				const full = hints.join("   ");
+				const short = [...(more ? ["↑↓"] : []), ...controls, "Esc"].join(" · ");
+				const hint = theme.fg("muted", visibleWidth(full) + 1 <= inner ? " " + full :
+					visibleWidth(short) <= inner ? short : "↑↓ · Esc");
 				return panel({ theme, width, title: report.title(), body, hint });
 			},
 		};

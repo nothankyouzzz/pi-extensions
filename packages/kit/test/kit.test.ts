@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { resolve, sep } from "node:path";
 import { getKeybindings, stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { SessionManager, type SessionEntry } from "@earendil-works/pi-coding-agent";
-import { meter, tabs, cell, singleLine, panel, viewport, navigation } from "../dist/ui.js";
-import { duration, tokens, money } from "../dist/format.js";
+import { meter, tabs, cell, singleLine, plainLine, panel, viewport, navigation, navStep, pair, relativeBar } from "../dist/ui.js";
+import { duration, tokens, money, shortPath } from "../dist/format.js";
 import { summarizeUsage } from "../dist/usage.js";
 import { assertFits, theme } from "../../../test-utils/tui.ts";
 
@@ -20,7 +21,36 @@ test("the frame and cells use terminal columns, including colored, wide and comb
 	}
 	assert.equal(cell("9", 3, "right"), "  9");
 	assert.equal(stripTerminalSequences(singleLine(text + "\nfoo\t ")), "中文 🐈 e\u0301 foo");
+	assert.equal(plainLine(text + "\x1b[2J\nfoo\t "), "中文 🐈 e\u0301 foo");
 	assert.equal(tabs(theme, ["A","B"], 1), "A  B");
+});
+
+test("paired labels preserve values or drop optional hints by terminal width", () => {
+	const value = "\x1b[32m猫\x1b[39m";
+	assert.equal(pair("Used", value, 8), "Used  " + value);
+	assert.equal(stripTerminalSequences(pair("Used", value, 2)), "猫");
+	assert.equal(pair("ID", "hint", 4, 2).trimEnd(), "ID");
+	assert.equal(visibleWidth(pair("长标签", value, 6)), 6);
+	assert.equal(pair("X", "Y", 0), "");
+});
+
+test("relative bars distinguish unknown, zero and small values and clamp at the peak", () => {
+	const bar = (value?: number, max = 10) => relativeBar(theme, "mdLink", value, max, 4);
+	assert.equal(bar(), "    ");
+	assert.equal(bar(0, 0), "····");
+	assert.equal(bar(0.01), "╸···");
+	assert.equal(bar(5), "━━··");
+	assert.equal(bar(12), "━━━━");
+	assert.equal(relativeBar(theme, "success", 3, 5, 0), "");
+});
+
+test("home shortening respects directory boundaries and missing worker paths", () => {
+	const home = resolve("home", "pi");
+	const other = resolve("home", "pika");
+	assert.equal(shortPath(home, home), "~");
+	assert.equal(shortPath(resolve(home, "项目"), home), "~" + sep + "项目");
+	assert.equal(shortPath(other, home), other);
+	assert.equal(shortPath("", home), "");
 });
 
 test("navigation honors keybindings, and viewports clamp after resize or a data reset", () => {
@@ -28,6 +58,12 @@ test("navigation honors keybindings, and viewports clamp after resize or a data 
 	assert.equal(navigation("j", getKeybindings()), "down");
 	assert.equal(navigation("q", getKeybindings()), undefined);
 	assert.equal(navigation("j", { matches: (_, action) => action === "tui.select.cancel" }), "cancel");
+	assert.equal(navStep("pageDown", 7), 7);
+	assert.equal(navStep("pageUp", 7), -7);
+	assert.equal(navStep("up", 7), -1);
+	assert.equal(navStep("down", 7), 1);
+	assert.equal(navStep("cancel", 7), 0);
+	assert.equal(navStep(undefined, 7), 0);
 	assert.deepEqual(viewport(6, 8, 3), { start: 3, end: 6 });
 	assert.deepEqual(viewport(0, 8, 3), { start: 0, end: 0 });
 	assert.deepEqual(viewport(6, -1, 8), { start: 0, end: 6 });

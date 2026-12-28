@@ -18,7 +18,8 @@
     "access": "public"
   },
   "files": [
-    "dist"
+    "dist",
+    "src"
   ],
   "exports": {
     "./format": {
@@ -28,6 +29,10 @@
     "./usage": {
       "types": "./dist/usage.d.ts",
       "default": "./dist/usage.js"
+    },
+    "./extension": {
+      "types": "./dist/extension.d.ts",
+      "default": "./src/extension.ts"
     },
     "./ui": {
       "types": "./dist/ui.d.ts",
