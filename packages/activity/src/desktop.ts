@@ -10,6 +10,7 @@ export const DESKTOP_MESSAGES = {
 } as const;
 export type DesktopNoticeKind = keyof typeof DESKTOP_MESSAGES;
 export type DesktopStatus = "sent" | "skipped" | "unavailable" | "disabled" | "failed";
+type DisplayPolicy = { allowFocused: boolean; generic: boolean };
 type Operation = DesktopNoticeKind | "install" | "remove";
 
 export interface DesktopProcess {
@@ -32,7 +33,7 @@ export interface DesktopNotifierOptions {
 }
 
 export interface DesktopNotifier {
-	notify(kind: DesktopNoticeKind): Promise<DesktopStatus>;
+	notify(kind: DesktopNoticeKind, options?: DisplayPolicy): Promise<DesktopStatus>;
 	configure(operation: "install" | "remove"): Promise<boolean>;
 	cancelPending(): void;
 }
@@ -54,7 +55,7 @@ function terminalFamily() {
 
 // Read only bundled assets, and only on an explicit desktop operation. Never
 // interpolate activity text, shell input, user paths or environment values.
-function encode(operation: Operation) {
+function encode(operation: Operation, policy?: DisplayPolicy) {
 	const asset = (name: string) => readFileSync(new URL("./windows/" + name, import.meta.url));
 	const configure = operation === "install" || operation === "remove";
 	if (!configure && !Object.hasOwn(DESKTOP_MESSAGES, operation)) throw new Error("Unknown notice");
@@ -63,7 +64,8 @@ function encode(operation: Operation) {
 		`$png = [Convert]::FromBase64String('${asset("pi.png").toString("base64")}')`,
 		asset("identity.ps1").toString(),
 		...(configure ? ["Set-PiIdentity"] : [
-			`$message = '${DESKTOP_MESSAGES[operation]}'`, `$terminal = '${terminalFamily()}'`,
+			`$message = '${policy?.generic ? "Pi update" : DESKTOP_MESSAGES[operation]}'`, `$terminal = '${terminalFamily()}'`,
+			`$allowFocused = $${policy?.allowFocused ? "true" : "false"}`,
 			asset("toast.ps1").toString(),
 		]),
 	].join("\n");
@@ -79,12 +81,12 @@ export function createDesktopNotifier(options: DesktopNotifierOptions = {}): Des
 	const spawn = options.spawn ?? ((command, args, settings) => nodeSpawn(command, args, settings));
 	const active = new Map<DesktopProcess, () => void>();
 
-	async function run(operation: Operation): Promise<DesktopStatus> {
+	async function run(operation: Operation, policy?: DisplayPolicy): Promise<DesktopStatus> {
 		if (!wsl && platform !== "win32") return "unavailable";
 		// Each live banner may keep its own activation delegate until dismissed.
 		if (active.size >= 4) return "skipped";
 		try {
-			const args = ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", encode(operation)];
+			const args = ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", encode(operation, policy)];
 			const child = spawn(executable, args, {
 				stdio: ["ignore", "pipe", "ignore"], windowsHide: true, timeout: options.timeoutMs ?? 40000,
 			});

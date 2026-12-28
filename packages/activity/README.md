@@ -29,7 +29,7 @@ Mouse wheel scrolling works in fullscreen mode. Newest updated entries appear fi
 
 - The activity bus from [pi-contracts](../contracts): `tasks`, `jobs`, `subagents`, `swarm`, `goal` and `plan` publishers send display metadata with `state` `pending`, `running`, `waiting`, `done`, `failed` or `removed`.
 - Main Pi agent state from `agent_start` and `agent_settled` (`agent/main`: working then idle). `agent_end` is not final because Pi may still retry or continue automatically.
-- Blocking extension UI prompts during an agent run from `ui_prompt_start` and `ui_prompt_end` (`ui/prompt`, detail is the prompt kind only). Prompt titles and transcript content are not copied.
+- Standard confirmation, selection, input and editor dialogs during an agent run (`ui/prompt`, detail is the prompt kind only). Opening a custom panel such as `/subagents` or `/swarm` does not mean the agent is waiting. Blocking custom screens such as `ask_question` and plan review explicitly publish their own waiting state. Prompt titles and transcript content are not copied.
 
 The list is deduplicated by `(source, id)`. A changed entry moves to the newest position; an exact repeat is ignored. A `removed` event deletes the entry. The store keeps at most 200 entries in memory and is cleared on `/tree`, `session_shutdown` and a new session. Events published during initial `session_start` by other extensions are preserved, not cleared by this extension's startup handler. Nothing is written to disk or restored across reloads.
 
@@ -54,6 +54,8 @@ Pass optional `source` to filter and `limit` (1–50, default 20) to cap entries
 When an activity **changes into** `failed` or `waiting`, a short in-app `ctx.ui.notify` is shown. Transitions are coalesced for 350 ms into one message; a pending item that resolves or disappears before then is dropped. The message contains source, label and state, never `detail`, raw prompt text, UI titles, tool arguments or commands. It does not open a dialog, move focus, edit the draft, write status or trigger a model turn. Notifications are local to the active Pi UI and are skipped when no UI is available.
 
 No terminal bell or OS notification sound is produced by default. Pass `--activity-sound` to explicitly opt in to a terminal bell alongside an in-app notification (respected when the session starts).
+
+With [pi-settings](../settings), open `/prefs notifications` to set the bell, waiting/job-failure notices, completion alerts for long runs, focus filtering and desktop detail. Generic uses just “Pi update”; Event only uses fixed event text. Neither includes prompts or command output. These filters use `notifications.json`; Windows registration and opt-in stay in `activity.json`.
 
 ### Windows / WSL desktop notifications
 

@@ -20,6 +20,10 @@ function clip(text: string, limit: number) {
 }
 
 function describe(notice: AttentionNotice) {
+	if (notice.source === "ui" && notice.state === "waiting") {
+		if (notice.id === "prompt") return "Pi is waiting for your input.";
+		if (notice.id === "question") return "Pi is waiting for your answer.";
+	}
 	const action = notice.state === "failed" ? "failed" : "needs action";
 	return `${notice.source}: ${clip(notice.label, 60)} ${action}`;
 }

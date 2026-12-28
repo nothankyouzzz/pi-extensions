@@ -1,5 +1,6 @@
 import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Text, TruncatedText } from "@earendil-works/pi-tui";
+import { publishActivity } from "@nothankyouzzz/pi-contracts/activity";
 import { isWorker } from "@nothankyouzzz/pi-contracts";
 import { ask } from "./dialog.ts";
 import { fallback, outputSchema, parameters, plain, prepare, type Response, summary } from "./questions.ts";
@@ -59,5 +60,24 @@ export const tool: ToolDefinition<typeof parameters, Response> = {
 };
 
 export default function askQuestion(pi: ExtensionAPI) {
-	if (!isWorker()) pi.registerTool(tool);
+	if (isWorker()) return;
+	let generation = 0;
+	const clear = () => { generation++; };
+	pi.on("session_tree", clear);
+	pi.on("session_shutdown", clear);
+	pi.registerTool({
+		...tool,
+		async execute(id, args, signal, update, ctx) {
+			if (!ctx.hasUI || ctx.mode !== "tui" || (signal ?? ctx.signal)?.aborted) {
+				return tool.execute(id, args, signal, update, ctx);
+			}
+			const token = ++generation;
+			const activity = { source: "ui", id: "question", label: "Question", detail: "answer requested" };
+			publishActivity(pi, { ...activity, state: "waiting" });
+			try { return await tool.execute(id, args, signal, update, ctx); }
+			finally {
+				if (token === generation) publishActivity(pi, { ...activity, state: "removed" });
+			}
+		},
+	});
 }

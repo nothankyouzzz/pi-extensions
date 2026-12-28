@@ -68,7 +68,7 @@ public static class PiWindow {
     public static bool InFront() { return GetForegroundWindow() == target; }
 }
 '@
-if ($operation -ne 'test' -and [PiWindow]::TerminalInFront()) { exit 10 }
+if (-not $allowFocused -and $operation -ne 'test' -and [PiWindow]::TerminalInFront()) { exit 10 }
 Set-PiIdentity
 $null = [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType=WindowsRuntime]
 $null = [Windows.UI.Notifications.ToastNotification, Windows.UI.Notifications, ContentType=WindowsRuntime]

@@ -24,6 +24,29 @@ function noWorker(t: { after(fn: () => void): void }) {
 	});
 }
 
+test("viewing custom panes during a run never creates a prompt or a warning; real dialogs still do", async t => {
+	noWorker(t);
+	const h = host({ notifyDelayMs: 1 });
+	const ctx = context();
+	await h.fire("session_start", {}, ctx.value);
+	await h.fire("agent_start", {}, ctx.value);
+	await h.fire("ui_prompt_start", { kind: "custom" }, ctx.value);
+	await delay(15);
+	assert.equal((await h.call("activity_list", { source: "ui" })).total, 0);
+	assert.equal(ctx.notices.length, 0);
+	await h.fire("ui_prompt_end", { kind: "custom" }, ctx.value);
+	for (const kind of ["confirm", "select", "input", "editor"]) {
+		await h.fire("ui_prompt_start", { kind, title: "never copy" }, ctx.value);
+		assert.equal((await h.call("activity_list", { source: "ui" })).entries[0].detail, kind);
+		await delay(10);
+		assert.match(ctx.notices.at(-1)!.message, /input|confirmation/i);
+		assert.doesNotMatch(ctx.notices.at(-1)!.message, /never copy/);
+		await h.fire("ui_prompt_end", { kind }, ctx.value);
+	}
+	assert.equal(ctx.notices.length, 4);
+	await h.fire("session_shutdown", {}, ctx.value);
+});
+
 test("startup events survive session_start in order; tree and shutdown reset; agent and UI states are local metadata", async t => {
 	noWorker(t);
 	const h = host({ notifyDelayMs: 5 });

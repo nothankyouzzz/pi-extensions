@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
 import { getEventListeners } from "node:events";
 import { test } from "node:test";
-import type { ExtensionToolContext } from "@earendil-works/pi-coding-agent";
+import { createEventBus, type ExtensionAPI, type ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import {
 	type Component, CURSOR_MARKER, type Focusable, KeybindingsManager, stripTerminalSequences,
 	TUI_KEYBINDINGS, type TUI, type TuiMouseEvent, visibleWidth,
 } from "@earendil-works/pi-tui";
 import { Value } from "typebox/value";
 import { assertFits, theme } from "../../../test-utils/tui.ts";
-import { type AskQuestionInput, tool } from "../src/index.ts";
+import { watchActivity, type Activity } from "@nothankyouzzz/pi-contracts/activity";
+import askQuestion, { type AskQuestionInput, tool } from "../src/index.ts";
 import { prepare } from "../src/questions.ts";
 
 type Question = AskQuestionInput["questions"][number];
@@ -23,9 +24,25 @@ const files: Question = {
 const enter = "\r", esc = "\x1b", down = "\x1b[B", up = "\x1b[A", home = "\x1b[H", end = "\x1b[F";
 const nextPage = "\x1b[6~", previousPage = "\x1b[5~";
 
+test("an actual question publishes one generic attention signal and clears it on abort", async () => {
+	const events = createEventBus();
+	const activity: Activity[] = [];
+	watchActivity({ events }, item => activity.push(item));
+	let registered!: typeof tool;
+	askQuestion({ events, registerTool(value: typeof tool) { registered = value; }, on() {} } as unknown as ExtensionAPI);
+	const controller = new AbortController();
+	const question = open([format], controller, registered);
+	assert.deepEqual(activity.map(e => e.state), ["waiting"]);
+	assert.doesNotMatch(JSON.stringify(activity), /How should|Table|List/);
+	controller.abort();
+	await question.result;
+	assert.deepEqual(activity.map(e => e.state), ["waiting", "removed"]);
+	assert.equal(activity[0].id, activity[1].id);
+});
+
 // Only the surrounding Pi session is a stub. Drive the extension via the registered
 // tool signature and the public component interface with Pi's real keybindings.
-function open(questions: Question[], controller = new AbortController()) {
+function open(questions: Question[], controller = new AbortController(), registered = tool) {
 	const terminal = { rows: 24 };
 	const tui = { terminal, requestRender() {} } as TUI;
 	const keys = new KeybindingsManager(TUI_KEYBINDINGS);
@@ -45,7 +62,7 @@ function open(questions: Question[], controller = new AbortController()) {
 		},
 	};
 	const ctx = { ui, mode: "tui", hasUI: true } as unknown as ExtensionToolContext;
-	const result = tool.execute("test", { questions }, controller.signal, undefined, ctx);
+	const result = registered.execute("test", { questions }, controller.signal, undefined, ctx);
 	function render(width = 80, height = 24) {
 		terminal.rows = height;
 		const lines = screen.render(width);

@@ -44,10 +44,10 @@ export function desktopAlerts(options: DesktopNotifierOptions | undefined, write
 		if (enabled && typeof ctx.ui.onTerminalInput === "function") focus = createFocusTracker({ ui: ctx.ui, write });
 	}
 
-	function notify(kind: Exclude<DesktopNoticeKind, "test">, alreadyRang = false) {
-		if (!enabled || focus?.state === "focused") return;
+	function notify(kind: Exclude<DesktopNoticeKind, "test">, alreadyRang = false, allowFocused = false, generic = false) {
+		if (!enabled || (!allowFocused && focus?.state === "focused")) return;
 		const token = generation;
-		void notifier.notify(kind).then(status => {
+		void notifier.notify(kind, { allowFocused, generic }).then(status => {
 			if (token !== generation || alreadyRang || status === "sent" || status === "skipped") return;
 			write("\x07");
 		});
@@ -96,5 +96,5 @@ export function desktopAlerts(options: DesktopNotifierOptions | undefined, write
 			if (token === generation) say("Could not change notifications. Check activity.json in the Pi agent directory.", "error");
 		} finally { busy = false; }
 	}
-	return { start, reset, stop, notify, command };
+	return { start, reset, stop, notify, command, enabled: () => enabled };
 }

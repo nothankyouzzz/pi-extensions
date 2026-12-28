@@ -128,6 +128,18 @@ test("native Windows uses a fixed system path, not a command resolved on PATH", 
 	assert.equal(await pending, "sent");
 });
 
+test("desktop privacy and focus policy pass fixed fields only", async () => {
+	const fake = fakeSpawn();
+	const notifier = createDesktopNotifier({ wsl: true, spawn: fake.spawn });
+	const sent = notifier.notify("failed", { allowFocused: true, generic: true });
+	const script = decode(fake.calls[0].args);
+	assert.match(script, /\$allowFocused = \$true/);
+	assert.match(script, /\$message = 'Pi update'/);
+	assert.doesNotMatch(script, /Task failed/);
+	fake.children[0].emitClose(0);
+	assert.equal(await sent, "sent");
+});
+
 test("desktop notifier uses a constant executable and fixed content, and maps skip/failure/cancel", async () => {
 	const fake = fakeSpawn();
 	const unavailable = createDesktopNotifier({ platform: "linux", wsl: false, spawn: fake.spawn });

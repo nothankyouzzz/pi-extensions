@@ -1,4 +1,5 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { choices as profileChoices, offerSettings, offOn, onOff, toggle } from "@nothankyouzzz/pi-kit/extension";
 import { isWorker } from "@nothankyouzzz/pi-contracts";
 import { findActivityPanel, watchActivity, type Activity } from "@nothankyouzzz/pi-contracts/activity";
 import { Type, type Static } from "typebox";
@@ -60,12 +61,31 @@ export function activityExtension(pi: ExtensionAPI, options: ActivityExtensionOp
 
 	const desktop = desktopAlerts(options.desktop, terminalWriter, options.desktopFile);
 
+	const prefs = profileChoices("notifications", {
+		bell: offOn, unfocused: onOff, completion: onOff, waiting: onOff, failures: onOff,
+		content: ["Event only", "Generic"],
+	});
+	const banner = (kind: "finished" | "attention" | "failed", rang = false) =>
+		desktop.notify(kind, rang, prefs.get("unfocused") === "Off", prefs.get("content") === "Generic");
+	offerSettings(pi, { id: "activity", category: "notifications", items: () => [
+		toggle("desktop", "Desktop notifications", "Private Windows / WSL alerts. Uses the same profile setting as /activity desktop.",
+			desktop.enabled(), false, (on, ctx) => desktop.command(on ? "on" : "off", ctx),
+			"Install Pi’s notification identity and icon for the Windows user and enable banners for this Pi profile?"),
+		prefs.item("bell", "Terminal bell", "Ring on failure or when attention is needed. --activity-sound overrides the saved default.",
+			undefined, value => { sound = value === "On"; }),
+		prefs.item("unfocused", "Only when unfocused", "Suppress desktop alerts while the terminal is in front."),
+		prefs.item("completion", "Agent completion", "Desktop alert when the main run takes at least 30 seconds."),
+		prefs.item("waiting", "Waiting for input", "Notify when Pi or a task needs attention. Dialogs still open normally.", undefined, () => notifier.reset()),
+		prefs.item("failures", "Background job failure", "Notify when a background job fails. Its activity entry is always available.", undefined, () => notifier.reset()),
+		prefs.item("content", "Desktop privacy", "Generic says only “Pi update”. Event only names the event type. Neither sends paths, logs or prompts."),
+	] });
+
 	const notifier = new AttentionNotifier({
 		delayMs: options.notifyDelayMs,
 		notify(text, level) {
 			if (!context?.hasUI || context.mode !== "tui") return false;
 			context.ui.notify(text, level);
-			desktop.notify(level === "error" ? "failed" : "attention", sound);
+			banner(level === "error" ? "failed" : "attention", sound);
 			return true;
 		},
 		sound() {
@@ -90,14 +110,16 @@ export function activityExtension(pi: ExtensionAPI, options: ActivityExtensionOp
 				const started = startedAt.get(key);
 				if (started !== undefined) {
 					startedAt.delete(key);
-					if (next.state === "done" && !next.notified && now() - started >= longJobMs) desktop.notify("finished");
+					if (next.state === "done" && !next.notified && now() - started >= longJobMs &&
+						(next.source !== "agent" || prefs.get("completion") === "On")) banner("finished");
 				}
 			}
 		}
 		if (context) {
 			// A publisher's own notice suppresses or replaces any pending local toast,
 			// including when the event itself leaves the stored entry unchanged.
-			if (next.notified) notifier.cancel(next);
+			if (next.notified || (next.state === "waiting" && prefs.get("waiting") === "Off") ||
+				(next.source === "jobs" && next.state === "failed" && prefs.get("failures") === "Off")) notifier.cancel(next);
 			else if (change.changed) notifier.observe(change.previous, change.entry);
 		}
 		return change;
@@ -141,7 +163,7 @@ export function activityExtension(pi: ExtensionAPI, options: ActivityExtensionOp
 			context = ctx;
 		}
 		attach();
-		sound = pi.getFlag("activity-sound") === true;
+		sound = pi.getFlag("activity-sound") === true || prefs.get("bell") === "On";
 		desktop.start(ctx, pi.getFlag("activity-desktop") === true);
 	});
 
@@ -175,12 +197,15 @@ export function activityExtension(pi: ExtensionAPI, options: ActivityExtensionOp
 	});
 
 	pi.on("ui_prompt_start", (event, ctx) => {
-		// Pi also emits this for user-opened overlays, including /activity itself.
-		if (!running) return;
+		// Pi 1.12 wraps *every* ui.custom call, even a user browsing /swarm
+		// mid-run. It does not expose the overlay's blocked flag here. Real
+		// custom questions and plan reviews publish their own waiting state.
+		if (!running || event.kind === "custom") return;
 		record({ source: "ui", id: "prompt", label: "Waiting for user", state: "waiting", detail: event.kind }, ctx);
 	});
 
-	pi.on("ui_prompt_end", (_event, ctx) => {
+	pi.on("ui_prompt_end", (event, ctx) => {
+		if (event.kind === "custom") return;
 		record({ source: "ui", id: "prompt", label: "Waiting for user", state: "removed" }, ctx);
 	});
 
