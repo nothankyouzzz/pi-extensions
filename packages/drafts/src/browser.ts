@@ -1,9 +1,9 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import {
-	matchesKey, stripTerminalSequences, truncateToWidth, visibleWidth, wrapTextWithAnsi,
+	matchesKey, truncateToWidth, visibleWidth,
 	type Component, type KeybindingsManager, type TuiMouseEvent,
 } from "@earendil-works/pi-tui";
-import { cell, defineShortcuts, navStep, navigation, panel, quitPanel, viewport } from "@nothankyouzzz/pi-kit/extension";
+import { cell, defineShortcuts, navStep, navigation, panel, previewSnippet, quitPanel, textPreview, viewport } from "@nothankyouzzz/pi-kit/extension";
 import type { Draft, DraftStash } from "./stash.ts";
 
 export interface DraftAction { action: "switch" | "insert"; id: string; }
@@ -28,17 +28,11 @@ export type DraftBrowserComponent = Component & { close(): void; dispose(): void
 
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
 
-// Display-only copy: no terminal controls, bidi overrides or tabs.
-const safe = (text: string) => stripTerminalSequences(text)
-	.replace(/\r\n?/g, "\n").replace(/\t/g, "  ")
-	.replace(/[\p{Bidi_Control}\u2028\u2029]/gu, "").replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "");
-const snippet = (text: string) => safe(text).replace(/\s+/g, " ").trim();
-
 export function createBrowser(stash: DraftStash, controls: DraftBrowserControls): DraftBrowserComponent {
 	const { theme, keys, bindings = draftKeys.defaults, editor = editorKeys.defaults } = controls;
-	let selected = 0, expanded = false, previewOffset = 0, previewPage = 1, listPage = 1, innerWidth = 80;
+	let selected = 0, expanded = false, listPage = 1;
 	let notice = "", closed = false, framed = false;
-	let cache: { id: string; width: number; lines: string[] } | undefined;
+	const preview = textPreview<Draft>(theme);
 	let hit: { top: number; count: number; start: number } | undefined;
 
 	const count = () => stash.list().length;
@@ -47,36 +41,20 @@ export function createBrowser(stash: DraftStash, controls: DraftBrowserControls)
 	const finish = (result?: DraftAction) => {
 		if (!closed) { closed = true; controls.close(result); }
 	};
-	const resetPreview = () => { previewOffset = 0; cache = undefined; };
-
-	function linesFor(draft: Draft, width: number) {
-		if (cache?.id === draft.id && cache.width === width) return cache.lines;
-		const lines: string[] = [];
-		for (const line of safe(draft.text).split("\n")) {
-			if (!line) lines.push("");
-			else lines.push(...wrapTextWithAnsi(line, Math.max(1, width)));
-		}
-		cache = { id: draft.id, width, lines };
-		return lines;
-	}
 
 	function move(delta: number) {
 		if (!count() || !delta) return;
 		const next = clamp(selected + delta, 0, count() - 1);
 		if (next === selected) return;
 		selected = next;
-		resetPreview();
+		preview.reset();
 		notice = "";
 		refresh();
 	}
 
 	function scroll(delta: number) {
 		const draft = stash.list()[selected];
-		if (!draft || !delta) return;
-		const max = Math.max(0, linesFor(draft, innerWidth).length - Math.max(1, previewPage));
-		const next = clamp(previewOffset + delta, 0, max);
-		if (next === previewOffset) return;
-		previewOffset = next;
+		if (!draft || !delta || !preview.scroll(draft, delta)) return;
 		notice = "";
 		refresh();
 	}
@@ -86,7 +64,7 @@ export function createBrowser(stash: DraftStash, controls: DraftBrowserControls)
 		if (!draft || !stash.remove(draft.id)) return;
 		clampSelection();
 		if (!count()) expanded = false;
-		resetPreview();
+		preview.reset();
 		notice = count() ? "Draft removed" : "Last draft removed";
 		refresh();
 	}
@@ -98,7 +76,7 @@ export function createBrowser(stash: DraftStash, controls: DraftBrowserControls)
 	}
 
 	function row(draft: Draft, active: boolean, width: number) {
-		const text = snippet(draft.text) || "(blank)";
+		const text = previewSnippet(draft.text);
 		if (width <= 2) return theme.fg(active ? "accent" : "dim", truncateToWidth(text, Math.max(1, width), "…"));
 		const prefix = theme.fg(active ? "accent" : "dim", active ? "› " : "  ");
 		let content = width - 2, meta = "";
@@ -139,14 +117,7 @@ export function createBrowser(stash: DraftStash, controls: DraftBrowserControls)
 			return rows;
 		}
 		const draft = drafts[selected];
-		const pushPreview = (textRows: number) => {
-			const lines = linesFor(draft, width);
-			previewPage = Math.max(1, textRows);
-			previewOffset = clamp(previewOffset, 0, Math.max(0, lines.length - textRows));
-			for (const line of lines.slice(previewOffset, previewOffset + textRows)) {
-				rows.push(line ? theme.fg("text", cell(line, width)) : "");
-			}
-		};
+		const pushPreview = (textRows: number) => rows.push(...preview.rows(draft, width, textRows));
 		if (expanded) {
 			rows.push(header(draft, width));
 			pushPreview(Math.max(0, capacity - 1));
@@ -168,8 +139,8 @@ export function createBrowser(stash: DraftStash, controls: DraftBrowserControls)
 	}
 
 	const component: DraftBrowserComponent = {
-		invalidate() { resetPreview(); },
-		dispose() { closed = true; resetPreview(); },
+		invalidate() { preview.reset(); },
+		dispose() { closed = true; preview.reset(); },
 		close() { finish(); },
 		handleInput(data: string) {
 			if (closed) return;
@@ -178,14 +149,14 @@ export function createBrowser(stash: DraftStash, controls: DraftBrowserControls)
 			if (matchesKey(data, "escape")) {
 				if (!expanded) return finish();
 				expanded = false;
-				resetPreview();
+				preview.reset();
 				notice = "";
 				return refresh();
 			}
 			if (matchesKey(data, "space")) {
 				if (!drafts.length) return;
 				expanded = !expanded;
-				resetPreview();
+				preview.reset();
 				notice = "";
 				return refresh();
 			}
@@ -198,7 +169,7 @@ export function createBrowser(stash: DraftStash, controls: DraftBrowserControls)
 			if (matchesKey(data, "end")) return expanded ? scroll(Infinity) : move(drafts.length);
 			const nav = navigation(data, keys);
 			if (!nav || nav === "cancel" || nav === "confirm") return;
-			const step = navStep(nav, expanded ? previewPage : listPage);
+			const step = navStep(nav, expanded ? preview.page : listPage);
 			if (expanded) scroll(step);
 			else move(step);
 		},
@@ -214,7 +185,7 @@ export function createBrowser(stash: DraftStash, controls: DraftBrowserControls)
 			const offset = event.y - (hit.top + (framed ? 1 : 0));
 			if (offset < 0 || offset >= hit.count) return;
 			selected = hit.start + offset;
-			resetPreview();
+			preview.reset();
 			notice = "";
 			refresh();
 			return { handled: true };
@@ -226,7 +197,6 @@ export function createBrowser(stash: DraftStash, controls: DraftBrowserControls)
 			const inner = framed ? width - 4 : width;
 			const capacity = framed ? height - 3 : height;
 			if (inner < 1 || capacity < 1) return [];
-			innerWidth = inner;
 			const rows = body(inner, capacity).slice(0, capacity);
 			if (!framed) return rows.map(line => truncateToWidth(line, width, "…"));
 			const title = expanded ? `Drafts · Preview · ${selected + 1}/${count()}`

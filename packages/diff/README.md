@@ -10,6 +10,7 @@ After building the [workspace](../../README.md), run `pi -e ./packages/diff`, or
 /diff branch           Current branch's commits vs a base branch
 /diff session          Read-only per-turn edits captured by pi-rewind
 /diff last             Most recent captured turn with edits (not all shell changes)
+/diff request          All retained turns of the latest request with captured edits
 /diff text             Plain summary without the overlay
 ```
 
@@ -48,10 +49,11 @@ The opt-in split is drawn inside the existing modal overlay. A persistent side p
 
 Arguments (all optional):
 
-- `mode`: `"working"` (default), `"staged"` or `"branch"`.
+- `scope`: `"git"` (default), `"request"` or `"session"`. The latter two require active `/rewind on`, read access and prior captures. A `path` includes bounded recorded patches. `current` means the file still matches that post-edit snapshot, not proof of authorship.
+- `mode` (Git only): `"working"` (default), `"staged"` or `"branch"`.
 - `path`: repository-relative path of one changed file, from that mode's list, to include its bounded patch.
 
-The result lists change counts and files, notes the scope (for example, working tree changes are not agent-only), and returns an error for an unknown or unsafe path. Non-repositories and a missing branch base return a plain explanation rather than crashing. No activity events are published and no model calls are made.
+With [Artifacts](../artifacts), large requested Git patches include an artifact ID. Codemode receives structured counts, path/status pairs and any requested patch. The result lists change counts and files, notes the scope (for example, working tree changes are not agent-only), and returns an error for an unknown or unsafe path. Non-repositories and a missing branch base return a plain explanation rather than crashing. No activity events are published and no model calls are made.
 
 ## Limits
 

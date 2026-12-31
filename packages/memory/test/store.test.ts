@@ -88,7 +88,6 @@ test("records enforce scope, limits and unique ids; mutations preserve source", 
 
 test("record limits bound notes and pending proposals", () => {
 	const doc: MemoryDocument = { version: 1, notes: [], proposals: [] };
-	const project = projectKey("/tmp/project-a");
 	for (let i = 0; i < MAX_NOTES; i++) addNote(doc, { text: `note ${i}`, scope: "global" }, source());
 	assert.throws(() => addNote(doc, { text: "overflow", scope: "global" }, source()), /limit reached/);
 	for (let i = 0; i < MAX_PROPOSALS; i++) addProposal(doc, { text: `proposal ${i}`, scope: "global" }, source());
@@ -96,7 +95,7 @@ test("record limits bound notes and pending proposals", () => {
 	assert.equal(new Set([...doc.notes, ...doc.proposals].map(item => item.id)).size, MAX_NOTES + MAX_PROPOSALS);
 	// Existing notes stay untouched when a proposal limit rejects a new one.
 	assert.equal(doc.proposals.at(-1)?.text, `proposal ${MAX_PROPOSALS - 1}`);
-	assert.ok(projectKey("/tmp/project-a"));
+	assert.equal(doc.notes.at(-1)?.text, `note ${MAX_NOTES - 1}`);
 });
 
 test("load and save roundtrip and reject malformed documents without overwriting", (t) => {

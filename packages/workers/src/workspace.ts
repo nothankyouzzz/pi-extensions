@@ -28,15 +28,19 @@ function baseDir() {
 	return process.env.PI_WORKTREE_ROOT || join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "pi-workers");
 }
 
-async function copyTrackedChanges(root: string, base: string, checkout: string, file: string) {
+async function trackedChanges(root: string, base: string) {
 	// Git emits a lossless patch for tracked changes, including staged additions,
 	// modes, deletions and binary data. Never copy untracked/ignored files.
 	const patch = await run("git", ["diff", "--binary", "--no-ext-diff", "--no-textconv", "--no-renames",
 		"--src-prefix=a/", "--dst-prefix=b/", base, "--"], {
 		cwd: root, encoding: "buffer", timeout: 60_000, maxBuffer: 64 * 1024 * 1024,
 	});
-	if (!patch.stdout.length) return;
-	await writeFile(file, patch.stdout, { flag: "wx", mode: 0o600 });
+	return patch.stdout;
+}
+
+async function applyTrackedChanges(patch: Buffer, checkout: string, file: string) {
+	if (!patch.length) return;
+	await writeFile(file, patch, { flag: "wx", mode: 0o600 });
 	try {
 		await git(checkout, "apply", "--whitespace=nowarn", "--", file);
 	} finally {
@@ -44,13 +48,34 @@ async function copyTrackedChanges(root: string, base: string, checkout: string, 
 	}
 }
 
-export async function openWorkspace(cwd: string, mode: WorkspaceMode, id: string): Promise<Workspace> {
-	if (mode === "inherit") return { cwd, release: async () => undefined };
+async function source(cwd: string, mode: WorkspaceMode) {
 	if (mode !== "share" && mode !== "branch") throw new Error("Expected inherit, share or branch.");
 	const root = await realpath(await git(cwd, "rev-parse", "--show-toplevel"));
 	const suffix = relative(root, await realpath(cwd));
 	if (isAbsolute(suffix) || suffix === ".." || suffix.startsWith(".." + sep)) throw new Error("Outside the repository.");
 	const base = await git(root, "rev-parse", "--verify", "HEAD^{commit}");
+	return { root, suffix, base, patch: mode === "share" ? await trackedChanges(root, base) : undefined };
+}
+
+export async function openWorkspace(cwd: string, mode: WorkspaceMode, id: string): Promise<Workspace> {
+	if (mode === "inherit") return { cwd, release: async () => undefined };
+	return checkoutFrom(await source(cwd, mode), id);
+}
+
+/** Scoped to one batch, never cache a Git snapshot across launches. */
+export function workspaceBatch(open: typeof openWorkspace): typeof openWorkspace {
+	if (open !== openWorkspace) return open;
+	const sources = new Map<string, ReturnType<typeof source>>();
+	return async (cwd, mode, id) => {
+		if (mode === "inherit") return open(cwd, mode, id);
+		const key = mode + ":" + cwd;
+		const snapshot = sources.get(key) ?? source(cwd, mode);
+		sources.set(key, snapshot);
+		return checkoutFrom(await snapshot, id);
+	};
+}
+
+async function checkoutFrom({ root, suffix, base, patch }: Awaited<ReturnType<typeof source>>, id: string): Promise<Workspace> {
 	const home = baseDir();
 	if (!isAbsolute(home)) throw new Error("Worker storage must be an absolute path.");
 	await mkdir(home, { recursive: true, mode: 0o700 });
@@ -82,7 +107,7 @@ export async function openWorkspace(cwd: string, mode: WorkspaceMode, id: string
 		throw error;
 	}
 	try {
-		if (mode === "share") await copyTrackedChanges(root, base, checkout, join(dir, "tracked.diff"));
+		if (patch) await applyTrackedChanges(patch, checkout, join(dir, "tracked.diff"));
 		const target = join(checkout, suffix);
 		if (!(await stat(target)).isDirectory() || await realpath(target) !== await realpath(checkout) + (suffix ? sep + suffix : "")) {
 			throw new Error("Worker directory is not a regular directory in the checkout.");

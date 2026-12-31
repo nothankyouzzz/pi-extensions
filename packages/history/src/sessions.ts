@@ -1,10 +1,10 @@
-import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
+import { join } from "node:path";
 import { customRoot, projectSessions } from "./scope.ts";
 import type { ExtensionAPI, SessionInfo } from "@earendil-works/pi-coding-agent";
-import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { Input, matchesKey, wrapTextWithAnsi, type KeybindingsManager } from "@earendil-works/pi-tui";
 import { isWorker } from "@nothankyouzzz/pi-contracts";
-import { defineShortcuts, showError, sessionGuard, cell, navStep, panel, plainLine, viewport } from "@nothankyouzzz/pi-kit/extension";
+import { defineShortcuts, showError, sessionGuard, cell, navStep, panel, plainLine, readJsonlRange, scanSessionHeaders, viewport } from "@nothankyouzzz/pi-kit/extension";
 import { visibleMessage } from "./history.ts";
 import {
 	loadSessionPrefs, normalizeSessionName, saveSessionPrefs, validSessionId,
@@ -14,9 +14,9 @@ import { clipText, formatTime, sanitize, sanitizeLine } from "./text.ts";
 
 export interface SessionPreviewMessage { role: "user" | "assistant"; text: string; truncated?: boolean }
 export interface SessionsDeps {
-	list(cwd: string, sessionDir?: string): Promise<SessionInfo[]>;
-	listAll(sessionDir?: string): Promise<SessionInfo[]>;
-	preview(path: string): SessionPreviewMessage[];
+	list(cwd: string, sessionDir?: string, signal?: AbortSignal): Promise<SessionInfo[]>;
+	listAll(sessionDir?: string, signal?: AbortSignal): Promise<SessionInfo[]>;
+	preview(path: string, signal?: AbortSignal): SessionPreviewMessage[] | Promise<SessionPreviewMessage[]>;
 }
 
 type SessionAction = { type: "switch"; session: SessionInfo } | { type: "rename"; session: SessionInfo };
@@ -33,21 +33,40 @@ const titleOf = (session: SessionInfo, prefs: SessionPrefs = {}) => {
 	return clipText(plainLine(sanitizeLine(preferred)).trim() || "(no messages)", 120).text;
 };
 const nextFilter = (filter: Filter): Filter => filter === "all" ? "pinned" : filter === "pinned" ? "archived" : "all";
-/** Read only the active leaf's visible user/assistant text. Read-only; no writes or API calls. */
-export function readVisiblePreview(path: string, limit = PREVIEW_MESSAGES): SessionPreviewMessage[] {
-	// Saved chats can contain very large tool results and images. Read a
-	// bounded tail, walking parent links backwards so siblings never mix.
-	const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | (constants.O_NOFOLLOW ?? 0));
-	let lines: string[];
-	try {
-		const stat = fstatSync(fd);
-		if (!stat.isFile()) throw new Error("Not a session file.");
-		const start = Math.max(0, stat.size - 8 * 1024 * 1024);
-		const tail = Buffer.alloc(stat.size - start);
-		const read = readSync(fd, tail, 0, tail.length, start);
-		lines = tail.toString("utf8", 0, read).split("\n");
-		if (start) lines.shift();
-	} finally { closeSync(fd); }
+/** Only the first user message and display metadata are needed for listing.
+ * Do not build or retain SessionManager.list's full transcript strings. */
+export async function listSummaries(dir: string | undefined, cwd?: string, signal?: AbortSignal) {
+	const result: SessionInfo[] = [];
+	const limits = { maxBytes: 256 * 1024, maxLineBytes: 256 * 1024, signal };
+	for await (const file of scanSessionHeaders(dir ?? join(getAgentDir(), "sessions"), { cwd, projectFolders: !dir, signal })) {
+		const item: SessionInfo = { ...file, created: file.modified, firstMessage: "", allMessagesText: "", messageCount: 0 };
+		function metadata(line: string, tail = false) {
+			try {
+				const e = JSON.parse(line);
+				if (e?.type === "session_info") item.name = typeof e.name === "string" ? e.name.trim() : undefined;
+				if (!tail && e?.type === "message") {
+					item.messageCount++;
+					if (!item.firstMessage && e.message?.role === "user") item.firstMessage = visibleMessage(e.message)?.text ?? "";
+				}
+			} catch { /* Skip malformed rows, never write back a repair. */ }
+		}
+		try {
+			const head = await readJsonlRange(file.path, line => metadata(line), { ...limits, from: "head" });
+			if (head.truncated) {
+				item.messageCount = -1;
+				await readJsonlRange(file.path, line => { if (line.includes("session_info")) metadata(line, true); }, limits);
+			}
+			if (!item.firstMessage) item.firstMessage = head.truncated ? file.id : "(no messages)";
+			result.push(item);
+		} catch { signal?.throwIfAborted(); }
+	}
+	return result;
+}
+
+/** Read only a bounded tail, walking parent links backwards so siblings never mix. */
+export async function readVisiblePreview(path: string, limit = PREVIEW_MESSAGES, signal?: AbortSignal): Promise<SessionPreviewMessage[]> {
+	const lines: string[] = [];
+	await readJsonlRange(path, line => { lines.push(line); }, { maxBytes: 8 * 1024 * 1024, maxLineBytes: 8 * 1024 * 1024, signal });
 	const messages: SessionPreviewMessage[] = [];
 	let next: string | undefined;
 	for (let i = lines.length - 1; i >= 0 && messages.length < limit; i--) {
@@ -76,7 +95,7 @@ type PanelControls = {
 	sessions: SessionInfo[]; allProjects: boolean; initialFilter: Filter; theme: Parameters<typeof panel>[0]["theme"];
 	keys: Pick<KeybindingsManager, "matches">; height(): number; redraw(): void;
 	prefs: SessionPrefs; setPref(id: string, change: PrefChange): boolean;
-	preview(path: string): SessionPreviewMessage[]; done(action?: SessionAction): void;
+	preview: SessionsDeps["preview"]; done(action?: SessionAction): void;
 };
 function createPanel(controls: PanelControls) {
 	const { sessions, allProjects, initialFilter, theme, keys, prefs, setPref, bindings } = controls;
@@ -84,6 +103,7 @@ function createPanel(controls: PanelControls) {
 		placeholderStyle: text => theme.fg("dim", text) });
 	let filter: Filter = initialFilter;
 	let preview: { session: SessionInfo; messages: SessionPreviewMessage[]; error?: string } | undefined;
+	let reading: AbortController | undefined;
 	let cache: { width: number; lines: string[] } | undefined;
 	let selectedPath: string | undefined;
 	let offset = 0, page = 1, selected = 0, closed = false, focused = false;
@@ -116,29 +136,40 @@ function createPanel(controls: PanelControls) {
 		}
 		selectedPath = visible[selected]?.path;
 	};
-	const finish = (action?: SessionAction) => { if (!closed) { closed = true; controls.done(action); } };
+	const finish = (action?: SessionAction) => { if (!closed) { closed = true; reading?.abort(); controls.done(action); } };
 	const move = (delta: number) => {
 		if (!visible.length) return;
 		selected = Math.max(0, Math.min(visible.length - 1, selected + delta));
 		selectedPath = visible[selected]?.path;
 	};
-	const leavePreview = () => { preview = undefined; cache = undefined; offset = 0; input.focused = focused; controls.redraw(); };
-	const openPreview = () => {
+	const leavePreview = () => { reading?.abort(); reading = undefined; preview = undefined; cache = undefined; offset = 0; input.focused = focused; controls.redraw(); };
+	const openPreview = async () => {
 		const session = visible[selected];
 		if (!session) return;
+		reading = new AbortController();
+		const { signal } = reading;
 		try {
-			const messages = controls.preview(session.path).slice(-PREVIEW_MESSAGES).map(message => {
+			const result = controls.preview(session.path, signal);
+			if (!Array.isArray(result)) { preview = { session, messages: [] }; controls.redraw(); }
+			const loaded = Array.isArray(result) ? result : await result;
+			if (closed || signal.aborted) return;
+			const messages = loaded.slice(-PREVIEW_MESSAGES).map(message => {
 				const clipped = clipText(sanitize(message.text), PREVIEW_CHARS);
 				return { role: message.role, text: clipped.text, ...(message.truncated || clipped.truncated ? { truncated: true } : {}) };
 			});
 			preview = { session, messages };
-		} catch { preview = { session, messages: [], error: "Preview unavailable." }; }
+		} catch {
+			if (closed || signal.aborted) return;
+			preview = { session, messages: [], error: "Preview unavailable." };
+		}
+		reading = undefined;
 		cache = undefined; offset = 0; input.focused = false; controls.redraw();
 	};
 	const linesFor = (width: number) => {
 		if (cache?.width === width) return cache.lines;
 		const lines: string[] = [];
-		if (preview?.error) lines.push(theme.fg("error", preview.error));
+		if (reading) lines.push(theme.fg("dim", "Loading preview…"));
+		else if (preview?.error) lines.push(theme.fg("error", preview.error));
 		else if (!preview?.messages.length) lines.push(theme.fg("dim", "No visible user or assistant messages."));
 		else for (const message of preview.messages) {
 			lines.push(theme.fg(message.role === "user" ? "accent" : "success", message.role === "user" ? "User" : "Assistant") +
@@ -152,7 +183,7 @@ function createPanel(controls: PanelControls) {
 		const pref = prefOf(prefs, session.id), pin = !!pref.pinned, archived = !!pref.archived;
 		const title = titleOf(session, prefs);
 		const meta = [archived ? "archived" : "", allProjects && session.cwd ? plainLine(sanitizeLine(session.cwd)) : "",
-			`${session.messageCount} msg`, formatTime(timeOf(session.modified))].filter(Boolean).join(" · ");
+			session.messageCount < 0 ? "partial" : `${session.messageCount} msg`, formatTime(timeOf(session.modified))].filter(Boolean).join(" · ");
 		const prefix = theme.fg(active ? "accent" : "dim", active ? "› " : "  ") + theme.fg(pin ? "accent" : "dim", pin ? "★ " : "  ");
 		if (inner < 44) return prefix + theme.fg(active ? "accent" : "text", plainLine(clipText(title, Math.max(8, inner - 6)).text));
 		const room = Math.max(10, inner - 6 - plainLine(meta).length - 2);
@@ -172,7 +203,6 @@ function createPanel(controls: PanelControls) {
 			title = `Sessions · Preview · ${titleOf(preview.session, prefs)}${lines.length > page ? ` · ${range.start + 1}–${range.end}/${lines.length}` : ""}`;
 			hint = `↑↓ scroll · Esc back · ${bindings.switch.label} switch`;
 		} else {
-			rebuild(false);
 			const listRows = Math.max(0, capacity - 2), range = viewport(visible.length, selected - Math.floor(listRows / 2), listRows);
 			page = Math.max(1, listRows);
 			body = [input.render(Math.max(1, inner))[0] ?? ""];
@@ -203,7 +233,7 @@ function createPanel(controls: PanelControls) {
 		get focused() { return focused; },
 		set focused(value: boolean) { focused = value; input.focused = value && !preview; },
 		invalidate() { cache = undefined; input.invalidate(); },
-		dispose() { closed = true; },
+		dispose() { closed = true; reading?.abort(); },
 		close() { finish(undefined); },
 		handleInput(data: string) {
 			if (closed) return;
@@ -217,7 +247,7 @@ function createPanel(controls: PanelControls) {
 				return;
 			}
 			if (key === "cancel") return finish(undefined);
-			if (key === "confirm" || matchesKey(data, "enter")) return openPreview();
+			if (key === "confirm" || matchesKey(data, "enter")) return void openPreview();
 			if (keys.matches(data, "tui.input.tab") || matchesKey(data, "tab")) {
 				filter = nextFilter(filter); rebuild(true); return controls.redraw();
 			}
@@ -255,9 +285,9 @@ function createPanel(controls: PanelControls) {
 }
 
 export function registerSessions(pi: ExtensionAPI, deps: SessionsDeps = {
-	list: (cwd, sessionDir) => SessionManager.list(cwd, sessionDir),
-	listAll: sessionDir => sessionDir ? SessionManager.listAll(sessionDir) : SessionManager.listAll(),
-	preview: path => readVisiblePreview(path),
+	list: (cwd, sessionDir, signal) => listSummaries(sessionDir, cwd, signal),
+	listAll: (sessionDir, signal) => listSummaries(sessionDir, undefined, signal),
+	preview: (path, signal) => readVisiblePreview(path, PREVIEW_MESSAGES, signal),
 }) {
 	if (isWorker()) return;
 	const bindings = sessionKeys.register(pi);
@@ -285,8 +315,8 @@ export function registerSessions(pi: ExtensionAPI, deps: SessionsDeps = {
 			const { signal, current: live } = stamp;
 			let sessions: SessionInfo[];
 			try {
-				const listed = allProjects ? await deps.listAll(customRoot(ctx.sessionManager))
-					: await deps.list(stamp.cwd, ctx.sessionManager.getSessionDir?.());
+				const listed = allProjects ? await deps.listAll(customRoot(ctx.sessionManager), stamp.ioSignal)
+					: await deps.list(stamp.cwd, ctx.sessionManager.getSessionDir?.(), stamp.ioSignal);
 				if (!live() || signal?.aborted) return;
 				sessions = allProjects ? listed : projectSessions(listed, stamp.cwd);
 			} catch (error) {

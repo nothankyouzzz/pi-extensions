@@ -11,7 +11,7 @@ export interface PermissionRule {
 export interface RuleSet { readonly session?: readonly PermissionRule[]; readonly project?: readonly PermissionRule[] }
 export interface PermissionDecision { readonly action: PermissionAction; readonly rule?: PermissionRule; readonly reason: string }
 export interface HostPolicy {
-	evaluate(toolName: string): PermissionDecision;
+	evaluate(toolName: string, input?: unknown): PermissionDecision;
 	rules(scope?: PermissionScope): PermissionRule[];
 	add(scope: PermissionScope, tool: string, action: PermissionAction, reason?: string): PermissionRule;
 	remove(scope: PermissionScope, tool: string): boolean;
@@ -99,13 +99,62 @@ const noRule = (toolName: string): PermissionDecision => ({
 	action: "allow", reason: `No permission rule matched tool "${safeTool(toolName)}". Normal Pi checks apply.`,
 });
 
-export function resolveRule(rules: RuleSet, toolName: string): PermissionRule | undefined {
-	return rules.session?.find(rule => rule.tool === toolName) ?? rules.project?.find(rule => rule.tool === toolName);
+// Match retired names without changing the user's file or registering extra tools.
+// An old session grant for just one operation must not lift a restriction
+// on a different operation now served by the same tool.
+const legacyNames = new Map([
+	["job_start", ["monitor_start"]], ["job_stop", ["monitor_stop"]],
+	["job_status", ["monitor_list", "monitor_read"]],
+	["task_write", ["task_create", "task_update", "task_archive"]],
+	["task_list", ["task_get"]],
+]);
+
+type Lookup = (name: string) => PermissionRule | undefined;
+
+function exact(tool: string, session: Lookup, project: Lookup) {
+	const current = session(tool);
+	let rule = current ?? project(tool);
+	for (const name of legacyNames.get(tool) ?? []) {
+		const old = session(name) ?? (current ? undefined : project(name));
+		if (old && (!rule || ACTIONS.indexOf(old.action) > ACTIONS.indexOf(rule.action))) rule = old;
+	}
+	return rule;
+}
+
+// Capabilities group equivalent effects, not arbitrary command text. The
+// underlying read/edit/status rules also cover the higher-level adapters.
+function parents(tool: string, input?: unknown): string[] {
+	switch (tool) {
+		case "bash": case "powershell": case "job_start": return ["shell.execute"];
+		case "read": case "grep": case "find": case "ls": return ["filesystem.read"];
+		case "change_summary": return input && typeof input === "object" && "scope" in input && input.scope !== "git"
+			? ["read", "filesystem.read"] : ["filesystem.read"];
+		case "edit": case "write": return ["filesystem.write"];
+		case "verify": case "workspace__read": return ["read", "filesystem.read"];
+		case "workspace__edit": return ["edit", "read", "filesystem.read", "filesystem.write"];
+		case "invoke_subagent": return ["worker.spawn"];
+		case "swarm": return input && typeof input === "object" && "action" in input && input.action === "add" ? ["worker.spawn"] : [];
+		default: return [];
+	}
+}
+
+function match(tool: string, session: Lookup, project: Lookup, input?: unknown) {
+	let rule = exact(tool, session, project);
+	for (const name of parents(tool, input)) {
+		const restriction = exact(name, session, project);
+		if (restriction && (!rule || ACTIONS.indexOf(restriction.action) > ACTIONS.indexOf(rule.action))) rule = restriction;
+	}
+	return rule;
+}
+
+export function resolveRule(rules: RuleSet, toolName: string, input?: unknown): PermissionRule | undefined {
+	return match(toolName, name => rules.session?.find(rule => rule.tool === name),
+		name => rules.project?.find(rule => rule.tool === name), input);
 }
 
 /** Pure snapshot for shared host code such as scheduled runs. */
-export function evaluatePermission(rules: RuleSet, toolName: string): PermissionDecision {
-	const rule = resolveRule(rules, toolName);
+export function evaluatePermission(rules: RuleSet, toolName: string, input?: unknown): PermissionDecision {
+	const rule = resolveRule(rules, toolName, input);
 	return rule ? { action: rule.action, rule, reason: describeRule(rule) } : noRule(toolName);
 }
 
@@ -142,8 +191,8 @@ export function createHostPolicy(initial: RuleSet = {}): HostPolicy {
 	replace("session", initial.session ?? []);
 	replace("project", initial.project ?? []);
 	return {
-		evaluate: toolName => {
-			const rule = session.get(toolName) ?? project.get(toolName);
+		evaluate: (toolName, input) => {
+			const rule = match(toolName, name => session.get(name), name => project.get(name), input);
 			return rule ? { action: rule.action, rule, reason: describeRule(rule) } : noRule(toolName);
 		},
 		rules: scope => scope ? [...current(scope).values()] : [...session.values(), ...project.values()],

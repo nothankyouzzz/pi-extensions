@@ -1,41 +1,29 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { SessionEntry } from "@earendil-works/pi-coding-agent";
-import { ENTRY_TYPE, createTask, emptyState, restoreState, type TaskEntry } from "../src/model.ts";
+import { emptyState, writeTasks } from "../src/model.ts";
 import { taskAccess } from "../src/sharing.ts";
 
-test("worker claims are scoped, exclusive, dependency-aware and omit notes", () => {
-	const a = createTask(emptyState(), { title: "Test", notes: "private" });
-	const b = createTask(a.state, { title: "Review", dependencies: [a.task.id] });
-	let state = b.state;
-	const call = taskAccess(() => state, change => { state = change.state; });
-	const ids = [a.task.id, b.task.id];
-	assert.doesNotMatch(JSON.stringify(call("a", ids, "list")), /private/);
-	assert.throws(() => call("a", [ids[1]], "claim", ids[0]), /not shared/);
-	assert.throws(() => call("a", ids, "claim", ids[1]), /blocked/);
-	call("a", ids, "claim", ids[0]);
-	assert.throws(() => call("b", ids, "claim", ids[0]), /another owner/);
-	assert.throws(() => call("b", ids, "complete", ids[0]), /another owner/);
-	call("a", ids, "complete", ids[0]);
-	call("b", ids, "claim", ids[1]);
+test("named grants follow a rename, never a new task with the same name", () => {
+	let state = writeTasks(emptyState(), { add: [
+		{ name: "Test", notes: "private" }, { name: "Review", dependencies: ["Test"] }, { name: "Hidden" },
+	] }).state;
+	const access = taskAccess(() => state, change => { state = change.state; });
+	const worker = access.share!(["Test", "Review"]);
+	assert.doesNotMatch(JSON.stringify(worker("a", "list")), /private|Hidden|\bt[123]\b/);
+	assert.throws(() => worker("a", "claim", "Hidden"), /not shared/);
+	assert.throws(() => worker("a", "claim", "Review"), /blocked/);
+	worker("a", "claim", "Test");
+	assert.throws(() => worker("b", "claim", "Test"), /another owner/);
+	assert.throws(() => worker("b", "complete", "Test"), /another owner/);
+	state = writeTasks(state, { update: [{ name: "Test", rename: "Verify" }], add: [{ name: "Test" }] }).state;
+	assert.throws(() => worker("a", "complete", "Test"), /not shared/);
+	assert.deepEqual(worker("a", "complete", "Verify"), { name: "Verify", owner: "@a", status: "completed" });
+	worker("b", "claim", "Review");
 	assert.equal(state.tasks[1].owner, "@b");
-});
-
-test("shared task listing keeps completed tasks unblocked after a dependency is removed", () => {
-	const operations: TaskEntry[] = [
-		{ version: 1, action: "create", task: { id: "t1", title: "Base", status: "pending", dependencies: [] } },
-		{ version: 1, action: "create", task: { id: "t2", title: "Done", status: "pending", dependencies: ["t1"] } },
-		{ version: 1, action: "update", task: { id: "t1", title: "Base", status: "completed", dependencies: [] } },
-		{ version: 1, action: "update", task: { id: "t2", title: "Done", status: "completed", dependencies: ["t1"] } },
-		{ version: 1, action: "remove", id: "t1" },
-	];
-	const branch = operations.map((data, index): SessionEntry => ({
-		type: "custom", id: "e" + index, parentId: null, timestamp: "", customType: ENTRY_TYPE, data,
-	}));
-	const state = restoreState(branch);
-	assert.deepEqual(state.tasks.map(task => task.id), ["t2"]);
-	const call = taskAccess(() => state, () => {});
-	const [listed] = call("w", ["t2"], "list") as { status: string; blocked: boolean }[];
-	assert.equal(listed.status, "completed");
-	assert.equal(listed.blocked, false);
+	state = writeTasks(state, { remove: ["Review"], add: [{ name: "Review" }] }).state;
+	assert.throws(() => worker("b", "claim", "Review"), /not shared/);
+	state = writeTasks(state, { remove: ["Test", "Review", "Hidden"] }).state;
+	assert.deepEqual(worker("a", "list"), []);
+	state = writeTasks(state, { add: [{ name: "Verify" }] }).state;
+	assert.throws(() => worker("a", "claim", "Verify"), /not shared/);
 });

@@ -40,6 +40,13 @@ export function publishActivity(pi: Host, event: Activity) {
 	if (valid(event)) pi.events.emit(channel, display(event));
 }
 
+// Control decisions ask owners directly. Undefined means absent or a legacy
+// producer, not idle. A failing owner must not authorize work.
+export type WorkSource = "jobs" | "loop" | "checks" | "goal" | "swarm" | "subagents";
+export type WorkChannel = `pi.activity.v1:busy:${WorkSource}`;
+export type ActivitySnapshot = (leaf: string | null) => readonly Activity[];
+export type SnapshotChannel = `pi.activity.v1:snapshot:${string}`;
+
 type Panel = (ctx: ExtensionCommandContext, id: string) => Promise<void>;
 
 /** Only discover a handler on demand. Keep commands, transcripts and the

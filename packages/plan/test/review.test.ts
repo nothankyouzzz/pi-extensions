@@ -8,7 +8,7 @@ import { assertFits, theme } from "../../../test-utils/tui.ts";
 import { createReview, type Decision, type ReviewScreen } from "../src/review.ts";
 
 const left = "\x1b[D", right = "\x1b[C", enter = "\r", esc = "\x1b";
-const home = "\x1b[H", end = "\x1b[F", pageDown = "\x1b[6~", pageUp = "\x1b[5~";
+const home = "\x1b[H", end = "\x1b[F", pageUp = "\x1b[5~";
 
 function open(plan: string, rows = 24) {
 	const terminal = { rows, columns: 80 };

@@ -6,7 +6,7 @@ import test, { type TestContext } from "node:test";
 import type { ExtensionAPI, ExtensionCommandContext, RegisteredCommand, SessionInfo } from "@earendil-works/pi-coding-agent";
 import { KeybindingsManager, TUI_KEYBINDINGS, stripTerminalSequences } from "@earendil-works/pi-tui";
 import { assertFits, theme } from "../../../test-utils/tui.ts";
-import { readVisiblePreview, registerSessions, type SessionPreviewMessage, type SessionsDeps } from "../src/sessions.ts";
+import { listSummaries, readVisiblePreview, registerSessions, type SessionPreviewMessage, type SessionsDeps } from "../src/sessions.ts";
 import { saveSessionPrefs } from "../src/session-prefs.ts";
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
@@ -131,11 +131,29 @@ async function start(command: ReturnType<typeof installHarness>["command"], ui: 
 	return { promise, component: opened.component, options: opened.options };
 }
 
-function draw(component: { render(width: number): string[] }, width = 90, height = 24) {
+function draw(component: { render(width: number): string[] }, width = 90) {
 	return stripTerminalSequences(component.render(width).map(line => line).join("\n"));
 }
 
-test("readVisiblePreview reads only visible active-branch text and never writes the fixture", () => {
+test("listing only projects bounded metadata for a large session and does not retain the transcript", async t => {
+	const dir = tempAgentDir(t);
+	mkdirSync(dir);
+	const path = join(dir, "large.jsonl");
+	writeFileSync(path, [
+		{ type: "session", id: "s", cwd: dir },
+		{ type: "message", message: { role: "user", content: "first" } },
+		{ type: "message", message: { role: "assistant", content: "private".repeat(100000) } },
+		{ type: "session_info", name: "renamed" },
+	].map(e => JSON.stringify(e)).join("\n"));
+	const [summary] = await listSummaries(dir, dir);
+	assert.equal(summary.firstMessage, "first");
+	assert.equal(summary.name, "renamed");
+	assert.equal(summary.messageCount, -1);
+	assert.equal(summary.allMessagesText, "");
+	await assert.rejects(listSummaries(dir, dir, AbortSignal.abort()), /abort/i);
+});
+
+test("readVisiblePreview reads only visible active-branch text and never writes the fixture", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "pi-sessions-preview-"));
 	try {
 		const path = join(dir, "fixture.jsonl");
@@ -159,7 +177,7 @@ test("readVisiblePreview reads only visible active-branch text and never writes 
 		// Deliberately no trailing newline: readVisiblePreview must not repair or write the file.
 		const content = lines.map(line => JSON.stringify(line)).join("\n");
 		writeFileSync(path, content);
-		const preview = readVisiblePreview(path);
+		const preview = await readVisiblePreview(path);
 		assert.deepEqual(preview, [
 			{ role: "user", text: "Second visible 秘密" },
 			{ role: "assistant", text: "Answer two" },
@@ -168,7 +186,7 @@ test("readVisiblePreview reads only visible active-branch text and never writes 
 			{ role: "user", text: "Final question" },
 		]);
 		assert.equal(readFileSync(path, "utf8"), content);
-		assert.deepEqual(readVisiblePreview(path, 2), [
+		assert.deepEqual(await readVisiblePreview(path, 2), [
 			{ role: "assistant", text: "Visible fifth 秘密" },
 			{ role: "user", text: "Final question" },
 		]);

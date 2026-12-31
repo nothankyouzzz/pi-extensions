@@ -100,8 +100,9 @@ export async function show(team: Team, ctx: ExtensionCommandContext, inspect?: s
 			current: () => signal.aborted ? undefined : team.inspect(activeId),
 			subscribe(refresh) {
 				const off = team.subscribe(refresh);
+				const detach = team.content.watch(() => activeId, refresh);
 				signal.addEventListener("abort", refresh, { once: true });
-				return () => { off(); signal.removeEventListener("abort", refresh); };
+				return () => { off(); detach(); signal.removeEventListener("abort", refresh); };
 			},
 			identity: () => activeId,
 			move(step) {

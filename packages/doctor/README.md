@@ -13,7 +13,7 @@ From the repository root, install with `pi install ./packages/doctor` and run `/
 
 ## Automatic alerts
 
-Only in the main TUI, Doctor compares extension commands and direct or model-only extension tools before shutdown for `/reload` and after all `session_start` handlers finish. It ignores tool selection changes, built-ins, SDK tools, namespaced/MCP and indirect tools, prompts and skills. Missing registrations trigger **one local warning**, not a desktop alert, model request, log file or automatic repair. Repeated reloads don't repeat the same warning. Up to 64 previously missing names are retained for follow-up until seen again in that session. Lists are abbreviated; query exact names for current status.
+Only in the main TUI, Doctor compares extension commands and direct or model-only extension tools before shutdown for `/reload` and after all `session_start` handlers finish. It ignores tool selection changes, built-ins, SDK tools, unrelated namespaces, MCP and indirect tools, prompts and skills. Missing registrations trigger **one local warning**, not a desktop alert, model request, log file or automatic repair. Repeated reloads don't repeat the same warning. Up to 64 previously missing names are retained for follow-up until seen again in that session. Lists are abbreviated; query exact names for current status.
 
 Removal or renaming can be intentional. If not, check Pi's **[Extension issues]** section. Fix the reported problem before retrying. When dependencies or exports changed, restart Pi if needed; `pi -c` continues the latest session for the current directory. Finish jobs and save unsent worker drafts first.
 

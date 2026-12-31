@@ -2,6 +2,7 @@ import type { Theme } from "@earendil-works/pi-coding-agent";
 import { matchesKey, visibleWidth, wrapTextWithAnsi, type Component, type KeybindingsManager } from "@earendil-works/pi-tui";
 import { cell, navigation, navStep, panel, plainLine, tabs, quitPanel, viewport } from "@nothankyouzzz/pi-kit/extension";
 import { buildDraftQuestion, fileCountText } from "./format.ts";
+import { hunkRange, PatchView } from "./patch-view.ts";
 import {
 	MAX_FILES, loadPatch, modeCountLabel, safeDiffText,
 	type ChangeSnapshotOk, type ChangedFile, type Mode, type ModeChanges, type PatchResult,
@@ -28,12 +29,6 @@ const modeNames: Record<Mode, string> = { working: "Working", staged: "Staged", 
 const MAX_CACHED_PATCHES = 32;
 const SPLIT_MIN_INNER = 72;
 const SPLIT_MIN_HEIGHT = 8;
-const HUNK_HEADER = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
-
-interface ReadyState { status: "ready"; result: PatchResult }
-interface LoadingState { status: "loading" }
-interface ErrorState { status: "error"; reason: string }
-type PatchState = ReadyState | LoadingState | ErrorState;
 
 function statusText(file: ChangedFile): string {
 	return file.untracked ? "?" : plainLine(file.status || "M").slice(0, 2) || "M";
@@ -55,43 +50,10 @@ function renderFileRow(file: ChangedFile, selected: boolean, width: number, them
 	if (statusWidth) line += cell(statusColored, statusWidth) + " ";
 	line += cell(pathColored, pathWidth);
 	if (countsWidth) {
-		const countsColor = selected ? "accent" : file.untracked || file.binary ? "muted" : "muted";
+		const countsColor = selected ? "accent" : "muted";
 		line += " " + cell(theme.fg(countsColor, counts), countsWidth, "right");
 	}
 	return cell(line, width);
-}
-
-interface Hunk { index: number; oldStart: number; oldCount: number; newStart: number; newCount: number }
-
-function parseHunks(lines: readonly string[]): Hunk[] {
-	const hunks: Hunk[] = [];
-	const count = (value: string | undefined) => value === undefined ? 1 : Number(value);
-	for (let index = 0; index < lines.length; index++) {
-		const match = HUNK_HEADER.exec(lines[index] ?? "");
-		if (!match) continue;
-		const hunk = {
-			index, oldStart: Number(match[1]), oldCount: count(match[2]),
-			newStart: Number(match[3]), newCount: count(match[4]),
-		};
-		if ([hunk.oldStart, hunk.oldCount, hunk.newStart, hunk.newCount].every(value => Number.isFinite(value) && value >= 0)) {
-			hunks.push(hunk);
-		}
-	}
-	return hunks;
-}
-
-function hunkRange(hunk: Hunk): string {
-	if (hunk.newCount === 1) return `L${hunk.newStart}`;
-	if (hunk.newCount > 1) return `L${hunk.newStart}–${hunk.newStart + hunk.newCount - 1}`;
-	if (hunk.oldCount === 0) return `after L${hunk.newStart}`;
-	const end = hunk.oldStart + hunk.oldCount - 1;
-	return hunk.oldCount === 1 ? `old L${hunk.oldStart}` : `old L${hunk.oldStart}–${end}`;
-}
-
-function hunkAt(hunks: readonly Hunk[], offset: number): number {
-	let found = -1;
-	for (let index = 0; index < hunks.length; index++) if (hunks[index]!.index <= offset) found = index;
-	return found;
 }
 
 function stylePatchLine(line: string, theme: Theme): string {
@@ -122,58 +84,40 @@ export function createDiffPanel(
 	let modeIndex = Math.max(0, modeOrder.indexOf(initialMode));
 	let selected = 0;
 	let listOffset = 0;
-	let view: "list" | "patch" = "list";
-	let patchFile: ChangedFile | undefined;
-	let patchMode: Mode | undefined;
-	let patchState: PatchState | undefined;
-	let patchOffset = 0;
-	let hunkCursor = -1;
-	let pendingDraft = false;
+	let patch: PatchView | undefined;
 	let detailsOpen = controls.showDetails ?? false;
 	let notice = "";
 	let listPage = 1;
-	let patchPage = 1;
 	let listRowsTotal = 0;
-	let patchRowsTotal = 0;
 	let disposed = false;
-	let loadToken = 0;
-	let activeAbort: AbortController | undefined;
 	const patchCache = new Map<string, PatchResult>();
-	let hitFiles = new Map<number, number>();
-	let cachedPatchResult: PatchResult | undefined;
-	let cachedPatchLines: string[] = [];
-	let cachedHunks: Hunk[] = [];
+	const hitFiles = new Map<number, number>();
 
 	const currentMode = () => snapshot.modes[modeOrder[modeIndex]];
 
-	function abortLoad() {
-		activeAbort?.abort();
-		activeAbort = undefined;
+	function clearPatch() {
+		patch?.controller.abort();
+		patch = undefined;
+		notice = "";
+	}
+
+	function dispose() {
+		disposed = true;
+		clearPatch();
 	}
 
 	function closePanel(result?: DraftRequest) {
 		if (disposed) return;
-		disposed = true;
-		abortLoad();
-		loadToken++;
+		dispose();
 		controls.close(result);
 	}
 
 	function resetList() {
-		abortLoad();
-		loadToken++;
+		clearPatch();
 		selected = 0;
 		listOffset = 0;
-		view = "list";
-		patchFile = undefined;
-		patchMode = undefined;
-		patchState = undefined;
-		patchOffset = 0;
-		hunkCursor = -1;
-		pendingDraft = false;
 		detailsOpen = controls.showDetails ?? false;
-		notice = "";
-		hitFiles = new Map();
+		hitFiles.clear();
 	}
 
 	function switchMode(nextIndex: number) {
@@ -212,113 +156,53 @@ export function createDiffPanel(
 		closePanel({ type: "draft", text, label });
 	}
 
-	function openFile(file: ChangedFile, draft: boolean) {
-		if (disposed) return;
+	async function openSelected(draft = false) {
 		const mode = currentMode();
-		if (!mode.available) return;
-		view = "patch";
-		patchFile = file;
-		patchMode = mode.mode;
-		patchOffset = 0;
-		hunkCursor = -1;
+		const file = mode.files[selected];
+		if (!mode.available || !file) return;
+		const target = new PatchView(file, draft);
+		patch = target;
 		notice = "";
-		hitFiles = new Map();
-		pendingDraft = draft;
-		abortLoad();
-		const token = ++loadToken;
+		hitFiles.clear();
+
 		const key = `${mode.mode}\0${file.path}`;
-		const cached = patchCache.get(key);
-		if (cached) {
-			patchState = { status: "ready", result: cached };
-			if (draft) finishDraft(mode, file, cached);
-			else controls.redraw();
-			return;
-		}
-		const controller = new AbortController();
-		activeAbort = controller;
-		patchState = { status: "loading" };
-		controls.redraw();
-		void loadPatch(snapshot.repo, mode.mode, file, { signal: controller.signal }).then(result => {
-			if (disposed || token !== loadToken) return;
-			activeAbort = undefined;
+		let result = patchCache.get(key);
+		if (!result) {
+			controls.redraw();
+			try {
+				result = await loadPatch(snapshot.repo, mode.mode, file, { signal: target.controller.signal });
+			} catch (error) {
+				result = { ok: false, text: "", truncated: false, reason: plainLine(error instanceof Error ? error.message : "Could not load this patch.") };
+			}
+			// Returning to the list, reopening a file or closing the panel
+			// all invalidate this particular opening, even for the same path.
+			if (patch !== target) return;
 			if (!result.ok) {
-				pendingDraft = false;
 				notice = "";
-				patchState = { status: "error", reason: result.reason ?? "Could not load this patch." };
+				target.state = { status: "error", reason: result.reason ?? "Could not load this patch." };
 				controls.redraw();
 				return;
 			}
+			if (patchCache.size >= MAX_CACHED_PATCHES) patchCache.delete(patchCache.keys().next().value!);
 			patchCache.set(key, result);
-			while (patchCache.size > MAX_CACHED_PATCHES) {
-				const oldest = patchCache.keys().next().value;
-				if (typeof oldest !== "string") break;
-				patchCache.delete(oldest);
-			}
-			patchState = { status: "ready", result };
-			if (pendingDraft) {
-				pendingDraft = false;
-				finishDraft(mode, file, result);
-			} else {
-				notice = "";
-				controls.redraw();
-			}
-		}).catch(error => {
-			if (disposed || token !== loadToken) return;
-			activeAbort = undefined;
-			pendingDraft = false;
-			notice = "";
-			patchState = { status: "error", reason: plainLine(error instanceof Error ? error.message : "Could not load this patch.") };
-			controls.redraw();
-		});
-	}
-
-	function openSelected() {
-		const mode = currentMode();
-		if (!mode.available || !mode.files.length) return;
-		const file = mode.files[Math.min(selected, mode.files.length - 1)];
-		if (file) openFile(file, false);
-	}
-
-	function askSelected() {
-		const mode = currentMode();
-		if (!mode.available || !mode.files.length) return;
-		const file = mode.files[Math.min(selected, mode.files.length - 1)];
-		if (file) openFile(file, true);
-	}
-
-	function askCurrent() {
-		if (!patchFile || !patchMode) return;
-		const mode = snapshot.modes[patchMode];
-		if (patchState?.status === "ready") finishDraft(mode, patchFile, patchState.result);
-		else if (patchState?.status === "loading") {
-			pendingDraft = true;
-			notice = "Waiting for diff…";
-			controls.redraw();
-		} else {
-			notice = "No diff available to ask about.";
-			controls.redraw();
 		}
-	}
-
-	function backToList() {
-		abortLoad();
-		loadToken++;
-		pendingDraft = false;
-		view = "list";
-		patchFile = undefined;
-		patchMode = undefined;
-		patchState = undefined;
-		patchOffset = 0;
-		hunkCursor = -1;
-		notice = "";
+		if (target.state.status === "loading" && target.state.draft) {
+			finishDraft(mode, file, result);
+			return;
+		}
+		target.ready(result);
 		controls.redraw();
 	}
 
-	function scrollPatch(next: number, preserveHunk = false) {
-		const page = Math.max(1, patchPage);
-		const previous = patchOffset;
-		patchOffset = viewport(patchRowsTotal, next, page).start;
-		if (!preserveHunk && patchOffset !== previous) hunkCursor = -1;
+	function askCurrent(view: PatchView) {
+		if (view.state.status === "ready") return finishDraft(currentMode(), view.file, view.state.result);
+		if (view.state.status === "loading") view.state.draft = true;
+		else notice = "No diff available to ask about.";
+		controls.redraw();
+	}
+
+	function scrollPatch(view: PatchView, next: number) {
+		view.scroll(next);
 		notice = "";
 		controls.redraw();
 	}
@@ -329,56 +213,16 @@ export function createDiffPanel(
 		controls.redraw();
 	}
 
-	function rawPatchLines(result: PatchResult): string[] {
-		if (cachedPatchResult === result) return cachedPatchLines;
-		const text = safeDiffText(result.text);
-		let lines = text.split("\n");
-		if (lines.length && lines[lines.length - 1] === "") lines.pop();
-		if (!lines.length) lines = ["(No textual diff.)"];
-		if (result.truncated) lines.push("… patch truncated (output limit reached) …");
-		cachedPatchResult = result;
-		cachedPatchLines = lines;
-		cachedHunks = parseHunks(lines);
-		return lines;
-	}
-
-	function currentHunks(result: PatchResult): Hunk[] {
-		if (cachedPatchResult !== result) rawPatchLines(result);
-		return cachedHunks;
-	}
-
-	function activeHunk(hunks: readonly Hunk[], offset: number): number {
-		return hunkCursor >= 0 && hunkCursor < hunks.length ? hunkCursor : hunkAt(hunks, offset);
-	}
-
-	function jumpHunk(direction: 1 | -1) {
-		if (patchState?.status !== "ready") return;
-		const hunks = currentHunks(patchState.result);
-		if (!hunks.length) {
-			notice = "No hunks in this patch.";
-			controls.redraw();
-			return;
-		}
-		const at = activeHunk(hunks, patchOffset);
-		const next = direction > 0 ? (at < 0 ? 0 : at + 1) : at - 1;
-		if (next < 0 || next >= hunks.length) {
-			notice = direction > 0 ? "Last hunk." : "First hunk.";
-			controls.redraw();
-			return;
-		}
-		hunkCursor = next;
-		scrollPatch(hunks[next]!.index, true);
-	}
-
-	function metaLines(file: ChangedFile, state: PatchState | undefined, width: number, lineCount: number, hunkCount: number): string[] {
+	function metaLines(view: PatchView, width: number): string[] {
+		const { file, state } = view;
 		const kind = file.untracked ? "untracked" : file.binary ? "binary" : file.kind;
-		const patch = state?.status === "ready"
-			? `${lineCount} lines · ${hunkCount} hunk${hunkCount === 1 ? "" : "s"}${state.result.truncated ? " · partial" : ""}`
-			: state?.status === "loading" ? "loading…" : state?.status === "error" ? "unavailable" : "not loaded";
+		const description = state.status === "ready"
+			? `${state.lines.length} lines · ${state.hunks.length} hunk${state.hunks.length === 1 ? "" : "s"}${state.result.truncated ? " · partial" : ""}`
+			: state.status === "loading" ? "loading…" : "unavailable";
 		const entries: Array<[string, string]> = [
 			["status", `${statusText(file)} · ${kind} · ${fileCountText(file)}`],
-			["patch", patch],
-			["mode", plainLine(patchMode ? snapshot.modes[patchMode].label : "")],
+			["patch", description],
+			["mode", plainLine(currentMode().label)],
 			["path", plainLine(file.path) || "(unnamed)"],
 		];
 		const lines: string[] = [];
@@ -400,12 +244,7 @@ export function createDiffPanel(
 
 	return {
 		invalidate() {},
-		dispose() {
-			if (disposed) return;
-			disposed = true;
-			abortLoad();
-			loadToken++;
-		},
+		dispose,
 		handleInput(data) {
 			if (disposed) return;
 			const nav = navigation(data, keys);
@@ -413,62 +252,36 @@ export function createDiffPanel(
 				closePanel();
 				return;
 			}
-			if (view === "patch") {
+			if (patch) {
 				if (nav === "cancel") {
-					backToList();
-					return;
+					clearPatch();
+					return controls.redraw();
 				}
-				if (controls.canSelect && matchesKey(data, "s") && patchFile && patchState?.status === "ready") {
-					const { text, truncated } = patchState.result;
+				if (controls.canSelect && matchesKey(data, "s") && patch.state.status === "ready") {
+					const { text, truncated } = patch.state.result;
 					if (text.trim()) closePanel({ type: "select", text: safeDiffText(text),
-						label: `Diff · ${plainLine(patchFile.path)}${truncated ? " (partial)" : ""}` });
+						label: `Diff · ${plainLine(patch.file.path)}${truncated ? " (partial)" : ""}` });
 					return;
 				}
-				if (matchesKey(data, "?")) {
-					askCurrent();
-					return;
-				}
+				if (matchesKey(data, "?")) return askCurrent(patch);
 				if (matchesKey(data, "i")) {
 					detailsOpen = !detailsOpen;
 					notice = "";
-					controls.redraw();
-					return;
+					return controls.redraw();
 				}
-				if (matchesKey(data, "]")) {
-					jumpHunk(1);
-					return;
-				}
-				if (matchesKey(data, "[")) {
-					jumpHunk(-1);
-					return;
+				if (matchesKey(data, "]") || matchesKey(data, "[")) {
+					notice = patch.jump(matchesKey(data, "]") ? 1 : -1);
+					return controls.redraw();
 				}
 				if (nav === "confirm" || matchesKey(data, "enter") || matchesKey(data, "space")) return;
-				if (nav) {
-					scrollPatch(patchOffset + navStep(nav, Math.max(1, patchPage)));
-					return;
-				}
-				if (matchesKey(data, "home")) {
-					scrollPatch(0);
-					return;
-				}
-				if (matchesKey(data, "end")) {
-					scrollPatch(Infinity);
-					return;
-				}
+				if (nav) return scrollPatch(patch, patch.offset + navStep(nav, patch.page));
+				if (matchesKey(data, "home")) return scrollPatch(patch, 0);
+				if (matchesKey(data, "end")) return scrollPatch(patch, Infinity);
 				return;
 			}
-			if (nav === "cancel") {
-				closePanel();
-				return;
-			}
-			if (matchesKey(data, "?")) {
-				askSelected();
-				return;
-			}
-			if (nav === "confirm" || matchesKey(data, "enter") || matchesKey(data, "space")) {
-				openSelected();
-				return;
-			}
+			if (nav === "cancel") return closePanel();
+			if (matchesKey(data, "?")) return void openSelected(true);
+			if (nav === "confirm" || matchesKey(data, "enter") || matchesKey(data, "space")) return void openSelected();
 			if (matchesKey(data, "tab")) {
 				switchMode(modeIndex + 1);
 				return;
@@ -496,17 +309,17 @@ export function createDiffPanel(
 		handleMouse(event) {
 			if (disposed) return;
 			if (event.type === "wheel" && event.wheelDelta) {
-				if (view === "list") scrollListBy(event.wheelDelta);
-				else scrollPatch(patchOffset + event.wheelDelta);
+				if (patch) scrollPatch(patch, patch.offset + event.wheelDelta);
+				else scrollListBy(event.wheelDelta);
 				return { handled: true };
 			}
-			if (event.type === "click" && event.button === "left" && view === "list") {
+			if (event.type === "click" && event.button === "left" && !patch) {
 				const index = hitFiles.get(event.y);
 				if (index !== undefined) {
 					selected = index;
 					revealRow(index);
 					notice = "";
-					openSelected();
+					void openSelected();
 					return { handled: true };
 				}
 			}
@@ -522,14 +335,14 @@ export function createDiffPanel(
 			const contentHeight = Math.max(0, bodyHeight - (showHeader ? 1 : 0));
 			const page = Math.max(1, contentHeight);
 			const mode = currentMode();
-			hitFiles = new Map();
+			hitFiles.clear();
 
 			let content: string[] = [];
-			let contentTop = (framed ? 1 : 0) + (showHeader ? 1 : 0);
+			const contentTop = (framed ? 1 : 0) + (showHeader ? 1 : 0);
 			let title = `Diff · ${plainLine(mode.label)}`;
 			let hint = "";
 
-			if (view === "list") {
+			if (!patch) {
 				const files = mode.available ? mode.files : [];
 				if (selected >= files.length) selected = Math.max(0, files.length - 1);
 				const rows: string[] = [];
@@ -537,12 +350,7 @@ export function createDiffPanel(
 					const reason = plainLine(mode.reason ?? "Unavailable.");
 					for (const line of wrapTextWithAnsi(reason, inner)) rows.push(theme.fg("muted", line));
 				} else {
-					for (const file of files) rows.push(renderFileRow(file, false, inner, theme));
-					if (files.length) {
-						// Re-render the selected row with its highlight so only one row is styled as selected.
-						const visibleSelected = Math.min(selected, files.length - 1);
-						if (visibleSelected >= 0) rows[visibleSelected] = renderFileRow(files[visibleSelected], true, inner, theme);
-					}
+					for (const [i, file] of files.entries()) rows.push(renderFileRow(file, i === selected, inner, theme));
 					if (!files.length) {
 						const empty = mode.reason ? plainLine(mode.reason) : "No changes.";
 						for (const line of wrapTextWithAnsi(empty, inner)) rows.push(theme.fg("muted", line));
@@ -577,37 +385,24 @@ export function createDiffPanel(
 					hint = notice || (inner >= 60 ? wide : inner >= 28 ? short : "Tab · ? · q");
 				}
 			} else {
-				const pMode = patchMode ? snapshot.modes[patchMode] : mode;
-				title = `Diff · ${plainLine(pMode.label)} · ${plainLine(patchFile?.path ?? "")}`;
+				title += ` · ${plainLine(patch.file.path)}`;
 				const split = detailsOpen && framed && inner >= SPLIT_MIN_INNER && contentHeight >= SPLIT_MIN_HEIGHT;
 				const leftWidth = split ? Math.min(30, Math.max(24, Math.floor(inner * 0.32))) : 0;
 				const patchWidth = split ? Math.max(1, inner - leftWidth - 3) : inner;
+				const { state, hunks } = patch;
+				const rawLines = state.status === "ready" ? state.lines : undefined;
 				const staticRows: string[] = [];
-				let rawLines: string[] | undefined;
-				let hunks: Hunk[] = [];
-				if (patchState?.status === "loading") {
+				if (state.status === "loading") {
 					staticRows.push(theme.fg("muted", "Loading diff…"));
-					if (pendingDraft) notice = "Loading diff for question…";
-				} else if (patchState?.status === "error") {
-					for (const line of wrapTextWithAnsi(plainLine(patchState.reason), patchWidth)) staticRows.push(theme.fg("error", line));
-				} else if (patchState?.status === "ready") {
-					rawLines = rawPatchLines(patchState.result);
-					hunks = cachedHunks;
-				} else {
-					staticRows.push(theme.fg("muted", "No diff loaded."));
+					if (state.draft) notice = "Loading diff for question…";
+				} else if (state.status === "error") {
+					for (const line of wrapTextWithAnsi(plainLine(state.reason), patchWidth)) staticRows.push(theme.fg("error", line));
 				}
 				const totalRows = rawLines ? rawLines.length : staticRows.length;
-				const meta = detailsOpen && patchFile
-					? metaLines(patchFile, patchState, split ? leftWidth : inner, totalRows, hunks.length)
-					: [];
+				const meta = detailsOpen ? metaLines(patch, split ? leftWidth : inner) : [];
 				const details = split ? [] : meta.slice(0, contentHeight >= 4 ? Math.min(3, contentHeight - 2) : 0);
-				patchRowsTotal = totalRows;
-				patchPage = Math.max(1, contentHeight - details.length);
-				// Resizing can shrink a view which previously fit the whole patch.
-				// Re-anchor on the explicit hunk rather than its old clamped offset.
-				const window = viewport(totalRows, hunks[hunkCursor]?.index ?? patchOffset, patchPage);
-				patchOffset = window.start;
-				const currentHunk = activeHunk(hunks, patchOffset);
+				const window = patch.layout(totalRows, contentHeight - details.length);
+				const currentHunk = patch.activeHunk;
 				const renderRow = (index: number, width: number) => rawLines
 					? cell(stylePatchLine(rawLines[index] ?? "", theme), width)
 					: cell(staticRows[index] ?? "", width);
@@ -637,7 +432,7 @@ export function createDiffPanel(
 				}
 				const hunkLabel = currentHunk >= 0 ? `H${currentHunk + 1}/${hunks.length} ${hunkRange(hunks[currentHunk]!)}` : "";
 				if (currentHunk >= 0) title += ` · ${hunkRange(hunks[currentHunk]!)}`;
-				const range = totalRows > patchPage ? `${patchOffset + 1}–${Math.min(patchOffset + patchPage, totalRows)}/${totalRows}` : "";
+				const range = totalRows > patch.page ? `${window.start + 1}–${window.end}/${totalRows}` : "";
 				if (framed) {
 					const wide = [range, hunkLabel, "↑↓", detailsOpen ? "i hide" : "i info", "[ ]", controls.canSelect && "s select", "? ask", "Esc", "q"]
 						.filter(Boolean).join("   ");

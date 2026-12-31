@@ -42,16 +42,15 @@ function pickHint(inner: number, full: string, short: string, tiny: string): str
 function renderTaskRow(task: Task, selected: boolean, inner: number, theme: Theme, byId: ReadonlyMap<string, Task>): string {
 	const pointer = selected ? theme.fg("accent", "›") : " ";
 	const mark = statusMark(task.status, theme);
-	const id = theme.fg("dim", task.id);
 	const rawTitle = plainLine(task.title);
 	const title = task.status === "completed" ? theme.fg("muted", rawTitle)
 		: selected ? theme.bold(rawTitle) : rawTitle;
-	const left = `${pointer} ${mark} ${id} ${title}`;
+	const left = `${pointer} ${mark} ${title}`;
 	const meta: string[] = [];
 	if (task.owner) meta.push("owner " + plainLine(task.owner));
 	if (isBlocked(task, byId)) {
 		const blockers = task.dependencies.filter(dep => byId.get(dep)?.status !== "completed");
-		meta.push("blocked by " + blockers.join(", "));
+		meta.push("blocked by " + blockers.map(id => byId.get(id)?.title ?? "(missing)").join(", "));
 	}
 	if (!meta.length || inner < 24) return cell(left, inner);
 	const maxMeta = Math.max(0, Math.min(32, inner - 13));
@@ -68,7 +67,7 @@ function detailRows(task: Task, tasks: readonly Task[], inner: number, theme: Th
 	const byId = taskMap(tasks);
 	const rows: string[] = [];
 	const title = task.status === "completed" ? theme.fg("muted", plainLine(task.title)) : theme.bold(plainLine(task.title));
-	const heading = `${statusMark(task.status, theme)} ${theme.fg("dim", task.id)}  ${title}`;
+	const heading = `${statusMark(task.status, theme)} ${title}`;
 	for (const line of wrapTextWithAnsi(heading, inner)) rows.push(cell(line, inner));
 	rows.push(...fieldRows("Status", task.status, inner, theme));
 	rows.push(...fieldRows("Owner", task.owner ?? "none", inner, theme));
@@ -84,8 +83,8 @@ function detailRows(task: Task, tasks: readonly Task[], inner: number, theme: Th
 		for (const id of task.dependencies) {
 			const dependency = byId.get(id);
 			item(dependency
-				? `${dependency.id} ${statusMark(dependency.status, theme)} ${plainLine(dependency.title)}`
-				: theme.fg("warning", `${id} (missing)`));
+				? `${statusMark(dependency.status, theme)} ${plainLine(dependency.title)}`
+				: theme.fg("warning", "(missing)"));
 		}
 	} else {
 		rows.push(...fieldRows("Blocked by", "none", inner, theme));
@@ -95,7 +94,7 @@ function detailRows(task: Task, tasks: readonly Task[], inner: number, theme: Th
 	if (dependents.length) {
 		rows.push(cell(theme.fg("muted", "Blocks:"), inner));
 		for (const dependent of dependents) {
-			item(`${dependent.id} ${statusMark(dependent.status, theme)} ${plainLine(dependent.title)}`);
+			item(`${statusMark(dependent.status, theme)} ${plainLine(dependent.title)}`);
 		}
 	} else {
 		rows.push(...fieldRows("Blocks", "none", inner, theme));
@@ -162,6 +161,7 @@ export function createTasksPanel(controls: TasksPanelControls, initial: TaskFilt
 	}
 
 	function cycleStatus() {
+		if (archived) return;
 		const items = list();
 		const task = items[selected];
 		if (!task) {
@@ -177,7 +177,7 @@ export function createTasksPanel(controls: TasksPanelControls, initial: TaskFilt
 			controls.redraw();
 			return;
 		}
-		notice = `${task.id} → ${statusLabel(next).toLowerCase()}`;
+		notice = `${task.title} → ${statusLabel(next).toLowerCase()}`;
 		const after = list();
 		if (!after.length) {
 			selected = 0;
@@ -313,13 +313,13 @@ export function createTasksPanel(controls: TasksPanelControls, initial: TaskFilt
 				const body = rows.slice(view.start, view.end);
 				const more = rows.length > capacity;
 				const range = more ? `${view.start + 1}–${view.end}/${rows.length}` : "";
-				const full = [range, "↑↓ task", ...(more ? ["PgUp/PgDn scroll"] : []), "Enter/Esc back", "s status", "q close"]
+				const full = [range, "↑↓ task", ...(more ? ["PgUp/PgDn scroll"] : []), "Enter/Esc back", archived ? "" : "s status", "q close"]
 					.filter(Boolean).join("   ");
-				const short = [range, "↑↓", ...(more ? ["PgDn"] : []), "Enter", "s", "Esc"]
+				const short = [range, "↑↓", ...(more ? ["PgDn"] : []), "Enter", archived ? "" : "s", "Esc"]
 					.filter(Boolean).join(" · ");
-				const tiny = ["↑↓", ...(more ? ["PgDn"] : []), "Enter", "s", "Esc"].join(" ");
+				const tiny = ["↑↓", ...(more ? ["PgDn"] : []), "Enter", archived ? "" : "s", "Esc"].join(" ");
 				const hint = notice ? theme.fg("warning", notice) : pickHint(inner, full, short, tiny);
-				const title = `Tasks · ${task.id} · ${statusLabel(task.status)}` +
+				const title = `Tasks · ${statusLabel(task.status)}` +
 					(archived ? " · Archived batch " + controls.archives?.().get(task.id) : "");
 				return framed ? panel({ theme, width, title, body, hint }) : body;
 			}
@@ -356,7 +356,7 @@ export function createTasksPanel(controls: TasksPanelControls, initial: TaskFilt
 			if (!p.total) {
 				const n = controls.archives?.().size;
 				const empty = archived ? "No archived tasks. Press a for current work."
-					: n ? `No current tasks. ${n} archived · Press a to review.` : "No tasks yet. Use task_create to add one.";
+					: n ? `No current tasks. ${n} archived · Press a to review.` : "No tasks yet. Use /tasks add <name>.";
 				const lines = wrapTextWithAnsi(theme.fg("muted", empty), inner);
 				body = lines.slice(0, capacity).map(line => cell(line, inner));
 				const hint = notice ? theme.fg("warning", notice) : "Esc close";
@@ -384,12 +384,12 @@ export function createTasksPanel(controls: TasksPanelControls, initial: TaskFilt
 			}
 
 			const range = items.length > pageRows ? `${offset + 1}–${offset + visibleCount}/${items.length}` : "";
-			const full = [range, "↑↓ select", "f filter", "Enter details", archived ? "s reopen" : "s status",
+			const full = [range, "↑↓ select", "f filter", "Enter details", archived ? "" : "s status",
 				controls.archives ? (archived ? "a current" : "a archived") : "", "Esc close"]
 				.filter(Boolean).join("   ");
-			const short = [range, "↑↓", "f filter", "Enter", "s", controls.archives ? "a" : "", "Esc"]
+			const short = [range, "↑↓", "f filter", "Enter", archived ? "" : "s", controls.archives ? "a" : "", "Esc"]
 				.filter(Boolean).join(" · ");
-			const tiny = [range, "↑↓", "f", "Enter", "s", "Esc"].filter(Boolean).join(" ");
+			const tiny = [range, "↑↓", "f", "Enter", archived ? "" : "s", "Esc"].filter(Boolean).join(" ");
 			const hint = notice ? theme.fg("warning", notice) : pickHint(inner, full, short, tiny);
 			return framed ? panel({ theme, width, title, body, hint }) : body;
 		},

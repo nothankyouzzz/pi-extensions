@@ -1,7 +1,7 @@
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { AgentBeforeSettleEvent, AgentBeforeSettleEventResult, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { checkRunner } from "@nothankyouzzz/pi-contracts/checks";
-import { GoalChecks, type Verdict } from "./checks.ts";
-import { plainLine } from "@nothankyouzzz/pi-kit/extension";
+import { GoalChecks, describeChecks, type GoalReview } from "./checks.ts";
+import { branchScope, scriptGroup, toolResult, offerWork, plainLine } from "@nothankyouzzz/pi-kit/extension";
 import { isWorker } from "@nothankyouzzz/pi-contracts";
 import { offerActivityPanel, publishActivity } from "@nothankyouzzz/pi-contracts/activity";
 import { statusline } from "@nothankyouzzz/pi-contracts/statusline";
@@ -37,6 +37,7 @@ export default function goal(pi: ExtensionAPI) {
 	let state: GoalState | undefined;
 	let checks = new GoalChecks();
 	let epoch = 0;
+	let unsubscribeAuto: (() => void) | undefined;
 	let activityShown = false, activitySignature: string | undefined, lastStatus: string | undefined;
 	const currentSession = (ctx: ExtensionContext) => ctx.sessionManager.getSessionId();
 
@@ -69,6 +70,9 @@ export default function goal(pi: ExtensionAPI) {
 			checks = new GoalChecks();
 		}
 		state = next;
+		// Pi rebuilds a branch projection for each registered boundary handler.
+		if (next?.auto) unsubscribeAuto ??= pi.on("agent_before_settle", beforeSettle);
+		else { unsubscribeAuto?.(); unsubscribeAuto = undefined; }
 		syncStatus(ctx, next);
 		syncActivity(next);
 	}
@@ -76,33 +80,34 @@ export default function goal(pi: ExtensionAPI) {
 		if (state?.auto) setState(ctx, { ...state, auto: false, autoOff: reason });
 	}
 
-	function publishChecks(id: string, verdict: Verdict) {
-		const progress = checks.pending ? "running" : checks.passed ? "done" : "waiting";
-		const detail = verdict === "stale" ? "Earlier workspace · rerun required" :
-			verdict === "passed" && !checks.passed ? "Other checks still required" : verdict;
-		publishActivity(pi, { source: "goal", id: "checks", label: "Goal checks · " + id, state: progress, detail });
+	function publishChecks(view: GoalReview) {
+		const progress = view.pending ? "running" : view.passed ? "done" : "waiting";
+		const row = view.rows.find(r => r.verdict === "running") ?? view.rows.find(r => r.verdict !== "passed") ?? view.rows.at(-1);
+		if (!row) return;
+		const detail = row.verdict === "stale" ? "Earlier workspace · rerun required" : row.verdict;
+		publishActivity(pi, { source: "goal", id: "checks", label: "Goal checks · " + (row.id ?? "not started"), state: progress, detail });
 	}
 
-	async function refresh(ctx: ExtensionContext) {
-		const current = checks;
-		const changed = await current.refresh(ctx);
-		if (current !== checks) return;
-		if (changed) {
-			publishChecks(changed.id, changed.verdict);
-			if (state?.phase === "done") {
-				setState(ctx, { ...state, phase: "running", verification: undefined, reason: "Recheck the current workspace." });
-			}
-		}
+	// A stale checkout changes what the user sees, not the original done report.
+	function effectiveGoal(goal: GoalState, view: GoalReview): GoalState {
+		if (goal.phase !== "done" || view.passed || !view.rows.length) return goal;
+		return { ...goal, phase: "running", verification: undefined, reason: "Recheck the current workspace." };
 	}
 
 	async function show(ctx: ExtensionContext) {
-		const current = checks;
-		if (current.active) await refresh(ctx);
-		if (current !== checks) return;
-		const report = checks.describe() || (state?.phase === "done" ? "Reported only · no automated checks." : "");
-		say(ctx, [statusText(state), report].filter(Boolean).join("\n"));
+		const goal = state;
+		if (!goal) return say(ctx, statusText(undefined));
+		const view = await checks.inspect(ctx);
+		if (!view || goal !== state) return;
+		const visible = effectiveGoal(goal, view);
+		syncStatus(ctx, visible);
+		syncActivity(visible);
+		publishChecks(view);
+		const report = describeChecks(view) || (visible.phase === "done" ? "Reported only · no automated checks." : "");
+		say(ctx, [statusText(visible), report].filter(Boolean).join("\n"));
 	}
 
+	offerWork(pi, "goal", () => checks.pending);
 	offerActivityPanel(pi, "goal", show);
 	pi.registerCommand("goal", {
 		description: "Track a goal · /goal [--continue] <condition> · /goal check <command> · /goal [status|clear]",
@@ -121,16 +126,23 @@ export default function goal(pi: ExtensionAPI) {
 				if (ctx.mode !== "tui" || !ctx.hasUI || !ctx.isProjectTrusted()) {
 					return say(ctx, "Checks require the interactive Pi TUI and a trusted project.", "warning");
 				}
-				const current = checks;
-				if (state.phase === "done" && checks.active) await refresh(ctx);
-				if (current !== checks) return;
-				if (state.phase === "done" || state.phase === "failed") return say(ctx, "Set a new goal first.", "warning");
+				const current = checks, goal = state;
+				if (goal.phase === "done") {
+					const view = await current.inspect(ctx);
+					if (!view || state !== goal) return;
+					if (effectiveGoal(goal, view).phase === "done") return say(ctx, "Set a new goal first.", "warning");
+				}
+				if (state.phase === "failed") return say(ctx, "Set a new goal first.", "warning");
 				const runner = checkRunner(pi);
 				if (!runner) return say(ctx, "Enable pi-jobs to run a goal check.", "warning");
 				try {
-					await checks.start(ctx, command, runner, publishChecks, () => stopAuto(ctx, "checking workspace"));
+					await current.start(ctx, command, runner, publishChecks, () => {
+						if (current !== checks || !state || state.phase === "failed") throw new Error("Goal changed during approval.");
+						if (state.phase === "done") setState(ctx, { ...state, phase: "running", verification: undefined });
+						stopAuto(ctx, "checking workspace");
+					});
 				} catch (error) {
-					say(ctx, plainLine(error instanceof Error ? error.message : "Could not start check."), "warning");
+					if (current === checks) say(ctx, plainLine(error instanceof Error ? error.message : "Could not start check."), "warning");
 				}
 				return;
 			}
@@ -176,6 +188,8 @@ export default function goal(pi: ExtensionAPI) {
 		description: "Report progress, completion, a blocker or a need for user confirmation on the active user goal. done requires current approved checks (if any), concrete evidence and a human verification step; blocked and needs_confirmation require a reason.",
 		promptSnippet: "Report goal progress, evidence, completion or blockers",
 		parameters: reportParameters,
+		...scriptGroup(pi, ["goal_report"], "Report progress on a user-defined goal."),
+		outputSchema: Type.Object({ outcome: Type.String(), phase: Type.String(), evidence: Type.Integer(), auto: Type.Boolean(), checksPassed: Type.Boolean() }),
 		executionMode: "sequential",
 		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
 			if (isWorker()) throw new Error("Goal reporting is not available to workers.");
@@ -184,26 +198,23 @@ export default function goal(pi: ExtensionAPI) {
 				throw new Error("No active goal in this session. Use /goal <condition> to set one.");
 			}
 			const input = params as unknown as ReportParams;
+			let checksPassed = false;
 			if (input.outcome === "done" && checks.active) {
 				const goal = state;
-				await refresh(ctx);
+				const view = await checks.inspect(ctx);
 				signal?.throwIfAborted();
-				if (state !== goal || !checks.passed) throw new Error("Required checks are not current. Review /goal status and rerun them before reporting done.");
+				if (state !== goal || !view?.passed || checks.pending) throw new Error("Required checks are not current. Review /goal status and rerun them before reporting done.");
+				checksPassed = true;
 			}
 			const result = applyReport(state, input as GoalReport);
 			setState(ctx, result.state);
-			return {
-				content: [{ type: "text" as const, text: result.summary }],
-				details: { outcome: input.outcome, phase: result.state.phase, evidence: result.state.evidence.length, auto: result.state.auto,
-					checksPassed: input.outcome === "done" && checks.passed },
-			};
+			const data = { outcome: input.outcome, phase: result.state.phase, evidence: result.state.evidence.length,
+				auto: result.state.auto, checksPassed };
+			return toolResult(result.summary, data, data);
 		},
 	});
 
-	const reset = (_event: unknown, ctx: ExtensionContext) => setState(ctx, undefined);
-	pi.on("session_start", reset);
-	pi.on("session_shutdown", reset);
-	pi.on("session_tree", (_event, ctx) => setState(ctx, undefined));
+	branchScope(pi, ctx => setState(ctx, undefined));
 	pi.on("input", (_event, ctx) => {
 		if (state && state.sessionId !== currentSession(ctx)) setState(ctx, undefined);
 		else if (state?.auto) setState(ctx, onGoalInput(state));
@@ -223,18 +234,16 @@ export default function goal(pi: ExtensionAPI) {
 			say(ctx, "Goal auto-follow-up stopped: run aborted.", "warning");
 		} else if (!state.pendingStart) stopAuto(ctx, "run settled");
 	});
-	pi.on("agent_before_settle", (event, ctx) => {
+	function beforeSettle(event: AgentBeforeSettleEvent, ctx: ExtensionContext): AgentBeforeSettleEventResult | void {
 		if (!state) return;
 		const sessionId = currentSession(ctx);
 		if (state.sessionId !== sessionId) return setState(ctx, undefined);
 		if (!state.auto) return;
 		if (ctx.signal?.aborted) return stopAuto(ctx, "run aborted");
 		const decision = decideAuto(state, event.outcome, sessionId);
-		state = decision.state;
-		syncStatus(ctx, state);
-		syncActivity(state);
+		setState(ctx, decision.state);
 		if (decision.action === "stop") { if (decision.notify) say(ctx, decision.notify, "warning"); return; }
 		return { continue: true, entries: [...event.entries,
 			{ type: "custom_message" as const, customType: "goal-followup", content: decision.prompt, display: false }] };
-	});
+	}
 }

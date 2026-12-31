@@ -4,14 +4,14 @@
 
 ## Implemented · Extension preferences
 
-[Settings](packages/settings) discovers rows from loaded providers without changing core `/settings`. [Panel tests](packages/settings/test/hub.test.ts) cover search, confirmation and reset; [Context tests](packages/context/test/continuity.test.ts) distinguish runtime consent from persistent policy.
+[Settings](packages/settings) discovers rows from loaded providers without changing core `/settings`. [Panel tests](packages/settings/test/hub.test.ts) cover search, confirmation and reset.
 
 ## Implemented · Phase 4 · Long sessions
 
 | Feature | Observable behavior | Evidence |
 | --- | --- | --- |
-| TASKS-2 | An all-done batch disappears from the live list, including on legacy session replay. Inspect or reopen it without breaking dependencies. | [Task lifecycle](packages/tasks/test/extension.test.ts) |
-| CONTEXT-2 | Ask for the current model budget, save a scoped checkpoint and receive threshold hints. Confirmed early compaction only runs at an idle boundary. | [Pressure and consent](packages/context/test/continuity.test.ts), [real Pi run](packages/context/test/session.test.ts) |
+| TASKS-2 | An all-done batch disappears from the live list, including on legacy session replay. Named batch edits are atomic, and completed batches remain available for review. | [Task lifecycle](packages/tasks/test/extension.test.ts) |
+| CONTEXT-2 | Confirm one idle compaction with an optional focus. Leave token monitoring to the user and automatic compaction to Pi. | [Consent and busy checks](packages/context/test/continuity.test.ts), [real Pi run](packages/context/test/session.test.ts) |
 | HIST-2 | Page literal matches and jump directly to a long message's relevant passage. | [Search and point reads](packages/history/test/extension.test.ts) |
 | SWARM-2 | Read one-line worker previews, then request the actual board entry by ID. | [Board tests](packages/swarm/test/board.test.ts), [worker waits](packages/swarm/test/swarm.test.ts) |
 
@@ -94,7 +94,7 @@ The original source baseline through `e02590b` included ten extensions. The expa
 | --- | --- |
 | Recall and handoff | `/history` searches and bookmarks visible branch messages, including before compaction. `context_search`, `context_read` and `context_stats` serve the agent. Selected `context_ids` let workers receive excerpts instead of a full fork. `/recap` can offer opt-in idle/resume notices. `/sessions` keeps pins, names and archive state in a local sidecar. |
 | Coordinate work | [Tasks](packages/tasks) keeps branch-local dependencies and owners. [Swarm](packages/swarm) workers can claim explicitly shared tasks. Killing all workers keeps the board; closing the team clears it and custom channels. |
-| Inspect execution | `/jobs` and `monitor_*` share local process state. `/activity` and `activity_list` expose current work without starting another model turn by default. |
+| Inspect execution | `/jobs` and `job_*` share local process state. `/activity` and `activity_list` expose current work without starting another model turn by default. |
 | Review and recover | [Diff](packages/diff) shows working, staged and branch changes. [Rewind](packages/rewind) adds opt-in, in-memory edit/write checkpoints. Restore one unchanged existing file after confirmation and backup. |
 | Plan and verify | [Plan](packages/plan) restricts model tools until approval. Goal tracks progress, evidence and blockers. [Workflows](packages/workflows) ships `verify`, `review-change` and `simplify`; Swarm ships [batch](packages/swarm/skills/batch/SKILL.md). |
 | Keep your place | [Drafts](packages/drafts), [BTW](packages/btw) hide/resume, [directory bookmarks](packages/session-cwd), [named footer layouts](packages/statusline) and [model reliability comparisons](packages/metrics) are available locally. |

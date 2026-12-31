@@ -4,7 +4,8 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { offerSettings } from "@nothankyouzzz/pi-kit/extension";
 import type { WorkspaceMode } from "./workspace.ts";
 import { readPreferencesFile, writePreferencesFile } from "@nothankyouzzz/pi-contracts/preferences";
-import { record } from "./types.ts";
+import { isThinkingLevel, record, thinkingLevels } from "./types.ts";
+export { isThinkingLevel } from "./types.ts";
 
 const fullId = (model: { provider: string; id: string }) => model.provider + "/" + model.id;
 
@@ -19,12 +20,6 @@ export function resolveModelId(models: string[], requested?: string) {
 	const matches = requested.includes("/") ? [] : models.filter(id => id.slice(id.indexOf("/") + 1) === requested);
 	if (matches.length === 1) return matches[0];
 	throw new Error(`Model '${requested}' is ${matches.length ? "ambiguous" : "not available in this session"}. Choose an unambiguous provider/model ID.`);
-}
-
-const thinkingLevels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
-
-export function isThinkingLevel(value: unknown): value is typeof thinkingLevels[number] {
-	return thinkingLevels.some(level => level === value);
 }
 
 type Context = Pick<ExtensionContext, "model" | "modelRegistry" | "scopedModels" | "thinkingLevel">;
@@ -91,7 +86,18 @@ export function offerWorkerSettings(pi: ExtensionAPI, directory: () => string) {
 /** Read once per top-level launch. A malformed or unavailable budget choice must
  * not silently turn into a request on the coordinator's model. */
 export function workerModel(ctx: Context, agentDir: string, requested?: string, template?: string) {
-	const settings = requested === "inherit" ? undefined : defaults(agentDir);
+	return select(ctx, requested === "inherit" ? undefined : defaults(agentDir), requested, template);
+}
+
+/** Resolve the entire batch from one preference snapshot. Explicit inherit
+ * bypasses model defaults, but does not bypass an omitted workspace. */
+export function launchDefaults(ctx: Context, agentDir: string, requested?: string, template?: string, workspace?: WorkspaceMode) {
+	const settings = requested === "inherit" && workspace ? undefined : defaults(agentDir);
+	return { ...select(ctx, requested === "inherit" ? undefined : settings, requested, template),
+		workspace: workspace ?? settings?.defaultWorkspace ?? "inherit" };
+}
+
+function select(ctx: Context, settings?: Defaults, requested?: string, template?: string) {
 	const choice = requested ?? settings?.defaultModel ?? template ?? "inherit";
 	const current = ctx.model && fullId(ctx.model);
 	const model = choice === "inherit" ? current : resolveModelId(available(ctx), choice);

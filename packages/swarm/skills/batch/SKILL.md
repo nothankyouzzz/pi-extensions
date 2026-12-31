@@ -14,7 +14,7 @@ Delegate only when the user has asked for it. Swarm workers are real local Pi se
 - Confirm the user authorized delegation and its scope. If they did not, do the work directly or ask once, briefly, whether to spend on workers. Do not quietly delegate billable work.
 - Use workers only for genuinely independent parts. Small tasks, tightly coupled edits or work that needs shared context usually finish faster in one session.
 - Check which tools are active. Swarm uses `swarm`, `swarm_wait`, `post_message` and `read_board`; if they are absent, do not invent them or install anything. Say the tools are unavailable and do the task directly (or use an already-authorized alternative such as Subagent only if the user agreed to it).
-- By default workers start without your conversation. For a small handoff, prefer `context_ids` to quote selected visible messages rather than `fork`. Use `share_tasks` only for checklist IDs the worker needs; `tasks` supplies per-worker assignment text, not access to the checklist.
+- By default workers start without your conversation. For a small handoff, prefer `context_ids` to quote selected visible messages rather than `fork`. Use `share_tasks` only for exact checklist names the worker needs; `tasks` supplies per-worker assignment text, not access to the checklist.
 - Treat the board as public. Never post secrets, credentials, private user data or unredacted history. `fork: true` copies saved conversation history to another model, so use it only when the worker needs that context and the user accepts the exposure.
 
 ## Split without overlap

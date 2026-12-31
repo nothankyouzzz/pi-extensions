@@ -87,7 +87,7 @@ try {
 	const legacy = await load(warm.filter(path => read(join(path, "package.json")).pi),
 		["batch", "review-change", "simplify", "verify"]);
 	for (const ext of ["history", "metrics", "statusline", "doctor", "prefs"]) assert.ok(legacy.extensions.some(e => e.commands.has(ext)), ext);
-	for (const name of ["context_search", "context_read", "context_stats", "context_usage", "context_checkpoint", "context_compact", "task_archive"]) {
+	for (const name of ["context_search", "context_read", "context_stats", "context_compact", "task_write"]) {
 		assert.ok(legacy.extensions.some(e => e.tools.has(name)), name);
 	}
 	assert.ok(legacy.extensions.some(e => e.commands.has("metrics") && e.handlers.has("message_update")));
@@ -119,17 +119,21 @@ try {
 	assert.ok(filtered.extensions.some(ext => ext.commands.has("swarm")));
 	const { extensions, runtime } = await load(resources, ["batch", "review-change", "simplify", "verify"]);
 	assert.equal(extensions.length, packages.filter(p => p.pi?.extensions?.length).length);
-	for (const command of ["cd", "usage", "statusline", "metrics", "perf", "prefs", "btw", "context", "checkpoint", "subagents", "swarm",
-		"actions", "permissions", "memory", "insights", "recall",
+	for (const command of ["cd", "usage", "statusline", "metrics", "perf", "prefs", "btw", "context", "subagents", "swarm",
+		"actions", "permissions", "artifacts", "checks", "memory", "insights", "recall",
 		"doctor", "activity", "tasks", "jobs", "loop", "diff", "history", "sessions", "recap", "drafts", "plan", "goal", "rewind"]) {
 		assert.equal(extensions.filter(ext => ext.commands.has(command)).length, 1, command);
 	}
 	for (const tool of ["ask_question", "define_subagent", "invoke_subagent", "manage_subagents", "send_message",
 		"swarm", "post_message", "read_board", "swarm_wait", "activity_list", "pi_diagnostics", "context_search", "context_read", "context_stats",
-		"context_usage", "context_checkpoint", "context_compact", "task_archive",
-		"task_create", "task_update", "task_list", "task_get", "change_summary", "present_plan", "goal_report",
-		"monitor_start", "monitor_read", "monitor_list", "monitor_stop"]) {
+		"context_compact", "task_write",
+		"task_list", "change_summary", "present_plan", "goal_report",
+		"job_start", "job_status", "job_stop", "workspace__read", "workspace__edit", "artifacts__read", "artifacts__search", "verify"]) {
 		assert.equal(extensions.filter(ext => ext.tools.has(tool)).length, 1, tool);
+	}
+	assert.ok(!extensions.some(ext => ext.commands.has("checkpoint") || ext.tools.has("context_usage") || ext.tools.has("context_checkpoint")));
+	for (const retired of ["task_create", "task_update", "task_get", "task_archive", "monitor_start", "monitor_list", "monitor_read", "monitor_stop"]) {
+		assert.ok(!extensions.some(ext => ext.tools.has(retired)), retired);
 	}
 	const shortcuts = extensions.flatMap(ext => [...ext.shortcuts.keys()]);
 	assert.equal(shortcuts.length, new Set(shortcuts).size, "extension shortcuts must be unique");

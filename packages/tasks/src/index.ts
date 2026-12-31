@@ -1,63 +1,50 @@
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { choices, offerSettings, onOff, plainLine } from "@nothankyouzzz/pi-kit/extension";
+import { branchScope, choices, onOff, offerActivitySnapshot, offerSettings, plainLine } from "@nothankyouzzz/pi-kit/extension";
 import { isWorker } from "@nothankyouzzz/pi-contracts";
 import { offerActivityPanel, publishActivity, type Activity } from "@nothankyouzzz/pi-contracts/activity";
 import { statusline } from "@nothankyouzzz/pi-contracts/statusline";
 import { offerTasks } from "@nothankyouzzz/pi-contracts/tasks";
 import { Type } from "typebox";
-import { taskGetText, taskListText, taskPageText } from "./format.ts";
+import { Value } from "typebox/value";
+import { report, taskListText } from "./format.ts";
 import {
-	ENTRY_TYPE, FILTERS, createTask, emptyState, errorMessage, fold, getTask, isBlocked, isStatus, parseFilter,
-	progress, restoreState, taskDetails, taskMap, taskView, updateTask,
-	type Mutation, type Task, type TaskFilter, type TaskPatch, type TaskStatus,
+	ENTRY_TYPE, FILTERS, STATUSES, emptyState, errorMessage, isBlocked, parseFilter,
+	progress, restoreState, taskMap, taskView, writeTasks,
+	type Mutation, type Task, type TaskFilter, type TaskStatus,
 } from "./model.ts";
 import { createTasksPanel, type TasksPanelControls } from "./panel.ts";
 import { taskAccess } from "./sharing.ts";
 
-function StringEnum<const T extends string[]>(values: T) {
-	return Type.Unsafe<T[number]>({ type: "string", enum: values });
-}
-
-const statusSchema = StringEnum(["pending", "in_progress", "completed"]);
-const dependenciesSchema = Type.Array(Type.String({ minLength: 1 }), {
-	maxItems: 100,
-	description: "Task IDs that must be completed before this task can start or finish.",
-});
-const titleSchema = Type.String({ minLength: 1, maxLength: 200, description: "Short task title." });
-const ownerSchema = Type.Optional(Type.String({ maxLength: 80, description: "Who owns the task. Empty string clears it in task_update." }));
-const notesSchema = Type.Optional(Type.String({ maxLength: 4000, description: "Free-form notes. Empty string clears them in task_update." }));
-
-const createParameters = Type.Object({
-	title: titleSchema,
-	status: Type.Optional(statusSchema),
-	owner: ownerSchema,
-	notes: notesSchema,
-	dependencies: Type.Optional(dependenciesSchema),
-}, { additionalProperties: false });
-
+const name = Type.String({ minLength: 1, maxLength: 200 });
+const fields = {
+	name,
+	status: Type.Optional(Type.Unsafe<TaskStatus>({ type: "string", enum: [...STATUSES] })),
+	owner: Type.Optional(Type.String({ maxLength: 80 })),
+	notes: Type.Optional(Type.String({ maxLength: 4000 })),
+	dependencies: Type.Optional(Type.Array(name, { maxItems: 100, description: "Final names of tasks that must complete first." })),
+};
+const strict = { additionalProperties: false };
+const writeParameters = Type.Object({
+	add: Type.Optional(Type.Array(Type.Object(fields, strict), { maxItems: 100 })),
+	update: Type.Optional(Type.Array(Type.Object({ ...fields, rename: Type.Optional(name) }, strict), { maxItems: 100 })),
+	remove: Type.Optional(Type.Array(name, { maxItems: 100 })),
+}, strict);
 const listParameters = Type.Object({
-	status: Type.Optional(statusSchema),
-	owner: Type.Optional(Type.String({ description: "Case-insensitive owner filter." })),
-	blocked: Type.Optional(Type.Boolean({ description: "true only blocked incomplete tasks; false non-blocked tasks." })),
-	limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50, description: "Maximum matching tasks to return (default 20, max 50)." })),
-	offset: Type.Optional(Type.Integer({ minimum: 0, description: "Number of matching tasks to skip (default 0)." })),
-	archived: Type.Optional(Type.Boolean({ description: "True: archive. False: current. If omitted, status=completed also searches previous batches." })),
-}, { additionalProperties: false });
+	name: Type.Optional(name),
+	offset: Type.Optional(Type.Integer({ minimum: 0 })),
+}, strict);
 
-const getParameters = Type.Object({
-	id: Type.String({ minLength: 1, maxLength: 64, description: "Task ID such as t1." }),
-}, { additionalProperties: false });
+const outputSchema = Type.Object({
+	tasks: Type.Array(Type.Object({
+		name, status: fields.status, owner: fields.owner, blocked: Type.Boolean(), notes: fields.notes,
+		dependencies: fields.dependencies, dependents: Type.Optional(Type.Array(name)),
+	})),
+	progress: Type.Object({ total: Type.Integer(), completed: Type.Integer(), pending: Type.Integer(),
+		inProgress: Type.Integer(), blocked: Type.Integer() }),
+	nextOffset: Type.Optional(Type.Integer()),
+});
 
-const updateParameters = Type.Object({
-	id: Type.String({ minLength: 1, maxLength: 64, description: "Task ID such as t1." }),
-	title: Type.Optional(titleSchema),
-	status: Type.Optional(statusSchema),
-	owner: ownerSchema,
-	notes: notesSchema,
-	dependencies: Type.Optional(dependenciesSchema),
-}, { additionalProperties: false });
-
-function statusText(tasks: readonly Task[], graph: readonly Task[]): string | undefined {
+function statusText(tasks: readonly Task[], graph: ReadonlyMap<string, Task>): string | undefined {
 	const p = progress(tasks, graph);
 	if (!p.total) return undefined;
 	const parts = [`${p.completed}/${p.total} done`];
@@ -81,33 +68,32 @@ export default function tasks(pi: ExtensionAPI) {
 	if (isWorker()) return;
 
 	let state = emptyState();
+	// Validate and preserve the retired v1 key for old profiles. It has no UI or runtime effect.
 	const prefs = choices("tasks", { archive: onOff, view: ["all", "pending", "in_progress", "completed", "blocked", "archived"] });
 	offerSettings(pi, { id: "tasks", category: "workers", items: () => [
-		prefs.item("archive", "Auto-archive tasks", "Fold future fully completed batches. Existing archive boundaries are preserved.",
-			undefined, value => { state.autoArchive = value === "On"; }),
-		prefs.item("view", "Task panel opens to", "Default /tasks view. Explicit filters and task_list still take precedence."),
+		prefs.item("view", "Task panel opens to", "Default /tasks view. Does not change the active plan."),
 	] });
 	let loaded = false;
 	let stopped = false;
 	let currentCtx: ExtensionContext | undefined;
 	let withdrawAccess: (() => void) | undefined;
-	let accessEpoch = 0;
 	const lastActivity = new Map<string, Activity>();
+	let activityLeaf: string | null | undefined;
+	offerActivitySnapshot(pi, "tasks", leaf => !stopped && leaf === activityLeaf ? [...lastActivity.values()] : []);
 	let lastSlot: string | undefined;
 
 	const interactive = (ctx: ExtensionContext) => ctx.mode === "tui" && !isWorker();
 
 	function revokeAccess() {
-		accessEpoch++;
 		withdrawAccess?.();
 		withdrawAccess = undefined;
 	}
 
 	function offerAccess() {
 		if (withdrawAccess) return;
-		const epoch = accessEpoch;
+		const lifetime = branch();
 		const check = () => {
-			if (epoch !== accessEpoch) throw new Error("Task access was revoked after the branch changed. Ask the coordinator for current task IDs.");
+			if (lifetime.aborted) throw new Error("Task access was revoked after the branch changed. Ask the coordinator for current task names.");
 			if (!currentCtx || stopped) throw new Error("Tasks are not active in this session.");
 		};
 		withdrawAccess = offerTasks(pi, taskAccess(
@@ -124,7 +110,6 @@ export default function tasks(pi: ExtensionAPI) {
 
 	function load(ctx: ExtensionContext) {
 		state = restoreState(ctx.sessionManager.getBranch());
-		state.autoArchive = prefs.get("archive") === "On";
 		loaded = true;
 		currentCtx = ctx;
 		offerAccess();
@@ -136,9 +121,8 @@ export default function tasks(pi: ExtensionAPI) {
 		currentCtx = ctx;
 	}
 
-	function syncActivity(ctx: ExtensionContext, current: readonly Task[]) {
-		if (!interactive(ctx)) return;
-		const byId = taskMap(state.tasks);
+	function syncActivity(ctx: ExtensionContext, current: readonly Task[], byId: ReadonlyMap<string, Task>) {
+		activityLeaf = ctx.sessionManager.getLeafId?.();
 		const desired = new Map(current.map(task => [task.id, activityFor(task, byId)]));
 		for (const [id, previous] of [...lastActivity]) {
 			if (desired.has(id)) continue;
@@ -153,255 +137,76 @@ export default function tasks(pi: ExtensionAPI) {
 		}
 	}
 
-	function publishStatus(ctx: ExtensionContext, current: Task[]) {
-		if (!interactive(ctx)) return;
-		const text = statusText(current, state.tasks);
-		if (text === lastSlot) return;
-		statusline.publish(ctx, "tasks", text);
-		lastSlot = text;
-	}
-
 	function refreshDisplay(ctx: ExtensionContext) {
-		const current = taskView(state);
-		publishStatus(ctx, current);
-		syncActivity(ctx, current);
+		if (!interactive(ctx)) return;
+		const current = taskView(state), byId = taskMap(state.tasks);
+		const text = statusText(current, byId);
+		if (text !== lastSlot) {
+			statusline.publish(ctx, "tasks", text);
+			lastSlot = text;
+		}
+		syncActivity(ctx, current, byId);
 	}
 
 	function commit(ctx: ExtensionContext, mutation: Mutation) {
-		if (!mutation.changed || !mutation.entry) return;
+		if (!mutation.entry) return;
 		pi.appendEntry(ENTRY_TYPE, mutation.entry);
 		state = mutation.state;
 		refreshDisplay(ctx);
 	}
 
-	function archive(ctx: ExtensionContext) {
-		ensureActive(ctx);
-		const next = fold(state, true);
-		if (next === state) return "No completed tasks left in the current batch.";
-		const count = next.archived.size - state.archived.size;
-		pi.appendEntry(ENTRY_TYPE, { version: 1, action: "archive" });
-		state = next;
-		refreshDisplay(ctx);
-		return `Archived ${count}. Unfinished tasks stay visible.`;
-	}
-
-	function listText(archived: boolean, visible: Task[], render: () => string) {
-		if (archived) return visible.length ? "Archived · " + render() : "No archived tasks.";
-		const hint = state.archived.size ? `${state.archived.size} archived · task_list archived=true or /tasks archived\n` : "";
-		return hint + (!visible.length && hint ? "No current tasks." : render());
-	}
-
-	pi.on("session_start", (_event, ctx) => {
-		revokeAccess();
-		stopped = false;
-		loaded = false;
-		// A replacement consumer has an empty live store; republish this branch.
-		lastActivity.clear();
-		load(ctx);
-		refreshDisplay(ctx);
-	});
-
-	pi.on("session_tree", (_event, ctx) => {
-		if (stopped) return;
+	const branch = branchScope(pi, (ctx, reason) => {
 		revokeAccess();
 		loaded = false;
-		// Activity consumers reset on /tree; republish the new active branch.
+		stopped = reason === "shutdown";
+		if (stopped) {
+			currentCtx = undefined;
+			if (interactive(ctx)) {
+				syncActivity(ctx, [], new Map());
+				if (lastSlot !== undefined) statusline.publish(ctx, "tasks", undefined);
+			}
+			lastSlot = undefined;
+			state = emptyState();
+		}
 		lastActivity.clear();
-		load(ctx);
-		refreshDisplay(ctx);
+		if (!stopped) {
+			load(ctx);
+			refreshDisplay(ctx);
+		}
 	});
 
-	// Compaction keeps task entries and live access on the same branch.
+	// Compaction replays state but does not revoke a worker's branch grant.
 	pi.on("session_compact", (_event, ctx) => {
 		if (stopped) return;
-		loaded = false;
 		load(ctx);
 		refreshDisplay(ctx);
 	});
 
-	pi.on("session_shutdown", (_event, ctx) => {
-		revokeAccess();
-		currentCtx = undefined;
-		syncActivity(ctx, []);
-		lastActivity.clear();
-		if (interactive(ctx) && lastSlot !== undefined) {
-			statusline.publish(ctx, "tasks", undefined);
-			lastSlot = undefined;
-		}
-		state = emptyState();
-		loaded = false;
-		stopped = true;
-	});
-
 	pi.registerTool({
-		name: "task_create",
-		label: "Create task",
-		description: "Create a task in the local coordinator checklist. Status defaults to pending. Dependencies must be existing task IDs; unknown IDs and dependency cycles are rejected.",
-		promptSnippet: "Create a task in the session checklist",
-		promptGuidelines: [
-			"Use task_create to add follow-up work to the local coordinator checklist; it never starts work by itself.",
-			"Use task_create dependencies to record blockers, and complete blockers before starting dependent tasks.",
-		],
-		parameters: createParameters,
-		executionMode: "sequential",
-		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
-			if (isWorker()) throw new Error("Only the coordinator can change tasks.");
-			if (signal?.aborted) throw new Error("Task creation cancelled.");
+		name: "task_write", label: "Edit work plan",
+		description: "Atomically add, update or remove tasks by unique name in the current batch. New tasks default to pending. Use original names for updates, final names for dependencies. Empty owner, notes or dependencies clears the field. Returns the current plan; an all-complete or empty batch closes automatically.",
+		promptSnippet: "Create or revise the current plan in one batch",
+		promptGuidelines: ["Use task_write to submit a plan at once, then change only affected tasks as work progresses. It never starts jobs."],
+		parameters: writeParameters, outputSchema, executionMode: "sequential",
+		async execute(_id, input, signal, _update, ctx) {
+			signal?.throwIfAborted();
 			ensureActive(ctx);
-			const mutation = createTask(state, params);
+			if (!Value.Check(writeParameters, input)) throw new Error("Invalid task patch. Use add, update and remove with task names.");
+			const mutation = writeTasks(state, input);
 			commit(ctx, mutation);
-			return {
-				content: [{ type: "text", text: `Created ${mutation.task.id}.\n${taskGetText(mutation.task, state.tasks)}` }],
-				details: { task: taskDetails(mutation.task, state.tasks), progress: progress(taskView(state), state.tasks) },
-			};
+			return report(state, undefined, 0, mutation.closed);
 		},
 	});
 
 	pi.registerTool({
-		name: "task_list",
-		label: "List tasks",
-		description: "List current tasks; auto-archived batches appear with archived=true. Optionally filter by status, owner or blocked state. Returns up to `limit` tasks (default 20, max 50) from `offset`; pagination details and a next offset are included when more match. Use task_get for one task's full details.",
-		promptSnippet: "List tasks with optional filters",
-		promptGuidelines: [
-			"Use task_list or task_get to inspect the current task checklist before changing it.",
-		],
-		parameters: listParameters,
-		executionMode: "sequential",
-		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+		name: "task_list", label: "Current work plan",
+		description: "Read the current batch (50 tasks per page) or give a name for notes and dependencies.",
+		promptSnippet: "Read the current plan or one task by name",
+		parameters: listParameters, outputSchema, executionMode: "sequential",
+		async execute(_id, input, _signal, _update, ctx) {
 			ensureActive(ctx);
-			const input = ((params ?? {}) as unknown as Record<string, unknown>);
-			if (input.archived !== undefined && typeof input.archived !== "boolean") throw new Error("archived must be a boolean.");
-			const archived = input.archived === true;
-			// Keep explicit completed searches compatible with pre-archive clients.
-			const acrossBatches = input.archived === undefined && input.status === "completed";
-			const visible = acrossBatches ? state.tasks : taskView(state, archived);
-			let filtered = visible;
-			const scope: string[] = [];
-			if (input.status !== undefined) {
-				if (!isStatus(input.status)) {
-					throw new Error(`Invalid status "${String(input.status)}". Use pending, in_progress or completed.`);
-				}
-				const status = input.status;
-				filtered = filtered.filter(task => task.status === status);
-				scope.push(`status ${status}`);
-			}
-			if (input.owner !== undefined) {
-				if (typeof input.owner !== "string") throw new Error("owner filter must be a string.");
-				const owner = plainLine(input.owner);
-				if (!owner) throw new Error("owner filter must not be blank.");
-				const wanted = owner.toLowerCase();
-				filtered = filtered.filter(task => (task.owner ?? "").toLowerCase() === wanted);
-				scope.push(`owner ${owner}`);
-			}
-			if (input.blocked !== undefined) {
-				if (typeof input.blocked !== "boolean") throw new Error("blocked filter must be a boolean.");
-				const byId = taskMap(state.tasks);
-				const wantBlocked = input.blocked;
-				filtered = filtered.filter(task => isBlocked(task, byId) === wantBlocked);
-				scope.push(wantBlocked ? "blocked" : "not blocked");
-			}
-			const limit = input.limit === undefined ? 20 : input.limit;
-			if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > 50) {
-				throw new Error("limit must be an integer from 1 to 50.");
-			}
-			const offset = input.offset === undefined ? 0 : input.offset;
-			if (typeof offset !== "number" || !Number.isInteger(offset) || offset < 0) {
-				throw new Error("offset must be a non-negative integer.");
-			}
-			const page = filtered.slice(offset, offset + limit);
-			const byId = taskMap(state.tasks);
-			const summaries = page.map(task => ({
-				id: task.id,
-				...(state.archived.has(task.id) ? { batch: state.archived.get(task.id) } : {}),
-				title: task.title,
-				status: task.status,
-				...(task.owner ? { owner: task.owner } : {}),
-				blocked: isBlocked(task, byId),
-				blockedBy: task.dependencies.filter(id => byId.get(id)?.status !== "completed"),
-			}));
-			const nextOffset = offset + page.length < filtered.length ? offset + page.length : undefined;
-			const render = () => taskPageText(visible, filtered, scope.join(" · "), offset, limit, state.tasks);
-			const text = acrossBatches ? render() : listText(archived, visible, render);
-			return {
-				content: [{ type: "text", text }],
-				details: {
-					tasks: summaries,
-					progress: progress(visible, state.tasks),
-					filters: {
-						...(input.archived !== undefined ? { archived } : {}),
-						...(input.status !== undefined ? { status: input.status } : {}),
-						...(input.owner !== undefined ? { owner: input.owner } : {}),
-						...(input.blocked !== undefined ? { blocked: input.blocked } : {}),
-					},
-					pagination: {
-						total: visible.length,
-						matched: filtered.length,
-						offset,
-						limit,
-						returned: page.length,
-						truncated: offset > 0 || nextOffset !== undefined,
-						...(nextOffset !== undefined ? { nextOffset } : {}),
-					},
-				},
-			};
-		},
-	});
-
-	pi.registerTool({
-		name: "task_get",
-		label: "Get task",
-		description: "Read one task's title, status, owner, dependencies with statuses, dependents and notes.",
-		promptSnippet: "Read task details, blockers and notes",
-		parameters: getParameters,
-		executionMode: "sequential",
-		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-			ensureActive(ctx);
-			const input = (params ?? undefined) as unknown as { id?: unknown } | undefined;
-			const task = getTask(state, input?.id);
-			const batch = state.archived.get(task.id);
-			return {
-				content: [{ type: "text", text: (batch ? `Archived batch ${batch}\n` : "") + taskGetText(task, state.tasks) }],
-				details: { task: taskDetails(task, state.tasks), batch, progress: progress(taskView(state), state.tasks) },
-			};
-		},
-	});
-
-	pi.registerTool({
-		name: "task_update",
-		label: "Update task",
-		description: "Update a task's title, status, owner, notes or dependencies. Empty owner or notes clears it; empty dependencies clears blockers. Starting or completing a task requires its dependencies to be completed; cycles and reopening a blocker of active or completed work are rejected.",
-		promptSnippet: "Update task status, owner, notes or dependencies",
-		promptGuidelines: [
-			"Use task_update to move a task through pending, in_progress and completed as the work actually changes.",
-		],
-		parameters: updateParameters,
-		executionMode: "sequential",
-		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
-			if (isWorker()) throw new Error("Only the coordinator can change tasks.");
-			if (signal?.aborted) throw new Error("Task update cancelled.");
-			ensureActive(ctx);
-			const input = (params ?? undefined) as unknown as ({ id?: unknown } & Record<string, unknown>) | undefined;
-			if (!input || typeof input !== "object") throw new Error("Task update is required.");
-			const mutation = updateTask(state, input.id, input as TaskPatch);
-			commit(ctx, mutation);
-			const prefix = mutation.changed ? `Updated ${mutation.task.id}.${state.archived.has(mutation.task.id) ? " Archived." : ""}` : `${mutation.task.id} unchanged.`;
-			return {
-				content: [{ type: "text", text: `${prefix}\n${taskGetText(mutation.task, state.tasks)}` }],
-				details: { task: taskDetails(mutation.task, state.tasks), progress: progress(taskView(state), state.tasks), changed: mutation.changed },
-			};
-		},
-	});
-
-	pi.registerTool({
-		name: "task_archive",
-		label: "Archive completed tasks",
-		description: "Move completed tasks out of a mixed checklist early. Never deletes tasks. By default completed batches archive automatically; reopen via task_update status=pending.",
-		promptSnippet: "Archive completed tasks early without deleting history",
-		parameters: Type.Object({}, { additionalProperties: false }),
-		executionMode: "sequential",
-		async execute(_id, _input, signal, _update, ctx) {
-			if (signal?.aborted || isWorker()) throw new Error("Cannot archive here.");
-			return { content: [{ type: "text", text: archive(ctx) }], details: { archived: state.archived.size } };
+			if (!Value.Check(listParameters, input)) throw new Error("Use a task name or a non-negative offset.");
+			return report(state, input.name, input.offset);
 		},
 	});
 
@@ -412,7 +217,7 @@ export default function tasks(pi: ExtensionAPI) {
 	}
 
 	async function openPanel(ctx: ExtensionCommandContext, filter: TaskFilter, id?: string, archived = false) {
-		const epoch = accessEpoch;
+		const lifetime = branch();
 		await ctx.ui.custom<void>((tui, theme, keys, done) => {
 			const controls: TasksPanelControls = {
 				theme,
@@ -420,12 +225,14 @@ export default function tasks(pi: ExtensionAPI) {
 				height: () => Math.max(1, Math.min(24, tui.terminal.rows - 2)),
 				redraw: () => tui.requestRender(),
 				close: done,
-				tasks: () => epoch === accessEpoch ? state.tasks : [],
-				archives: () => epoch === accessEpoch ? state.archived : new Map(),
+				tasks: () => !lifetime.aborted ? state.tasks : [],
+				archives: () => !lifetime.aborted ? state.archived : new Map(),
 				updateStatus(id: string, status: TaskStatus) {
 					try {
-						if (epoch !== accessEpoch) return { ok: false, message: "Branch changed. Reopen /tasks." };
-						const mutation = updateTask(state, id, { status });
+						if (lifetime.aborted) return { ok: false, message: "Branch changed. Reopen /tasks." };
+						const task = taskView(state).find(item => item.id === id);
+						if (!task) throw new Error("Task no longer active.");
+						const mutation = writeTasks(state, { update: [{ name: task.title, status }] });
 						commit(ctx, mutation);
 						return { ok: true };
 					} catch (error) {
@@ -439,10 +246,10 @@ export default function tasks(pi: ExtensionAPI) {
 
 	offerActivityPanel(pi, "tasks", (ctx, id) => openPanel(ctx, "all", id));
 	pi.registerCommand("tasks", {
-		description: "Current tasks · /tasks archived · /tasks archive · /tasks restore <id> · /tasks add <title>",
+		description: "Current tasks · /tasks archived · /tasks add <name>",
 		getArgumentCompletions(prefix) {
 			const value = prefix.trim().toLowerCase();
-			const commands = [...FILTERS, "archived", "archive", "restore ", "add "];
+			const commands = [...FILTERS, "archived", "add "];
 			if (commands.includes(value)) return null;
 			const matches = commands.filter(filter => filter.startsWith(value));
 			return matches.length ? matches.map(filter => ({ value: filter, label: filter })) : null;
@@ -451,28 +258,17 @@ export default function tasks(pi: ExtensionAPI) {
 			if (/^add(?:\s|$)/.test(args.trim())) {
 				try {
 					ensureActive(ctx);
-					const change = createTask(state, { title: args.trim().slice(3).trim() });
+					const change = writeTasks(state, { add: [{ name: args.trim().slice(3).trim() }] });
 					commit(ctx, change);
-					output(ctx, "Added " + change.task.id + " · " + change.task.title, "info");
+					output(ctx, "Added " + change.entry!.add[0].title, "info");
 				} catch (error) { output(ctx, plainLine(errorMessage(error)), "warning"); }
 				return;
 			}
 			const view = args.trim() || prefs.get("view");
 			const archived = view === "archived";
-			if (args.trim() === "archive" || /^restore(?:\s|$)/.test(args.trim())) {
-				try {
-					ensureActive(ctx);
-					if (args.trim() === "archive") return output(ctx, archive(ctx), "info");
-					const id = args.trim().slice(7).trim();
-					if (!state.archived.has(id)) throw new Error("Use /tasks restore <archived task ID>.");
-					commit(ctx, updateTask(state, id, { status: "pending" }));
-					output(ctx, `Reopened ${id}.`, "info");
-				} catch (error) { output(ctx, plainLine(errorMessage(error)), "warning"); }
-				return;
-			}
 			const filter = archived ? "all" : parseFilter(view);
 			if (!filter) {
-				output(ctx, "Usage: /tasks [all|pending|in_progress|completed|blocked|archived|archive|restore <id>|add <title>]", "warning");
+				output(ctx, "Usage: /tasks [all|pending|in_progress|completed|blocked|archived|add <name>]", "warning");
 				return;
 			}
 			try {
@@ -486,7 +282,7 @@ export default function tasks(pi: ExtensionAPI) {
 				return;
 			}
 			const visible = taskView(state, archived);
-			output(ctx, listText(archived, visible, () => taskListText(visible, filter, state.tasks)), "info");
+			output(ctx, archived && !visible.length ? "No archived tasks." : taskListText(visible, filter, state.tasks), "info");
 		},
 	});
 }

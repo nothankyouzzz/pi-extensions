@@ -5,6 +5,26 @@ import {
 	serializeProjectFile,
 } from "../src/policy.ts";
 
+test("old restrictions survive renames and consolidation without rewriting stored rules", () => {
+	const policy = createHostPolicy();
+	for (const [current, old] of [["job_start", "monitor_start"], ["job_stop", "monitor_stop"],
+		["job_status", "monitor_read"], ["task_write", "task_update"], ["task_list", "task_get"]]) {
+		policy.add("project", old, "deny");
+		policy.add("project", current, "allow");
+		assert.equal(policy.evaluate(current).action, "deny");
+		assert.equal(evaluatePermission({ project: policy.rules("project") }, current).rule?.tool, old);
+		policy.add("session", current, "ask");
+		assert.equal(policy.evaluate(current).action, "ask");
+	}
+});
+
+test("a legacy list grant cannot authorize a project-denied log read", () => {
+	const policy = createHostPolicy();
+	policy.add("project", "monitor_read", "deny");
+	policy.add("session", "monitor_list", "allow");
+	assert.equal(policy.evaluate("job_status").action, "deny");
+});
+
 test("exact tool rules match without patterns, default allow and explain the matched rule", () => {
 	const policy = createHostPolicy();
 	const plain = policy.evaluate("bash");

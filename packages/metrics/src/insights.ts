@@ -1,10 +1,9 @@
-import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import type { ExtensionCommandContext, Theme } from "@earendil-works/pi-coding-agent";
 import { wrapTextWithAnsi } from "@earendil-works/pi-tui";
-import { cell, pair, relativeBar, showReport, plainLine as plain } from "@nothankyouzzz/pi-kit/extension";
+import { cell, pair, readJsonlRange, relativeBar, showReport, plainLine as plain } from "@nothankyouzzz/pi-kit/extension";
 import { duration, money, tokens } from "@nothankyouzzz/pi-kit/format";
 import { failed, type Turn } from "./collector.ts";
-import { percentile } from "./dashboard.ts";
+import { quantiles } from "./statistics.ts";
 import { ENTRY_TYPE, isTurn } from "./history.ts";
 
 export const MAX_SESSIONS = 12;
@@ -19,42 +18,33 @@ export interface SavedInsights {
 }
 
 /** Read only our metadata entries from the bounded tail of a saved session file. */
-export function readMetricsFile(path: string, limit = MAX_SAVED_TURNS): { turns: Turn[]; more: boolean } {
-	let fd: number | undefined;
+export async function readMetricsFile(path: string, limit = MAX_SAVED_TURNS, signal?: AbortSignal) {
 	try {
-		fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | (constants.O_NOFOLLOW ?? 0));
-		const stat = fstatSync(fd);
-		if (!stat.isFile()) return { turns: [], more: false };
-		const start = Math.max(0, stat.size - MAX_FILE_BYTES), buffer = Buffer.alloc(stat.size - start);
-		const read = readSync(fd, buffer, 0, buffer.length, start);
-		let text = buffer.toString("utf8", 0, read);
-		if (start) text = text.slice(text.indexOf("\n") + 1);
 		const turns: Turn[] = [];
-		let more = start > 0;
-		for (const line of text.split("\n")) {
-			if (!line.includes(ENTRY_TYPE)) continue;
+		let more = false;
+		const range = await readJsonlRange(path, line => {
+			if (!line.includes(ENTRY_TYPE)) return;
 			try {
 				const entry = JSON.parse(line);
-				if (entry?.type !== "custom" || entry.customType !== ENTRY_TYPE || !isTurn(entry.data)) continue;
+				if (entry?.type !== "custom" || entry.customType !== ENTRY_TYPE || !isTurn(entry.data)) return;
 				turns.push(entry.data);
 				if (turns.length > limit) { turns.shift(); more = true; }
 			} catch { /* A damaged line never hides the rest of the file. */ }
-		}
-		return { turns, more };
+		}, { maxBytes: MAX_FILE_BYTES, maxLineBytes: MAX_FILE_BYTES, signal });
+		return { turns, more: more || range.truncated };
 	} catch {
+		signal?.throwIfAborted();
 		return { turns: [], more: false }; // Missing or unreadable saved sessions are skipped.
-	} finally {
-		if (fd !== undefined) closeSync(fd);
 	}
 }
 
 /** Bounded, deduplicated scan; callers pass newest saved sessions first. */
-export function loadSavedInsights(paths: readonly string[], limit = MAX_SAVED_TURNS): SavedInsights {
+export async function loadSavedInsights(paths: readonly string[], limit = MAX_SAVED_TURNS, signal?: AbortSignal): Promise<SavedInsights> {
 	const turns: Turn[] = [], seen = new Set<string>();
 	let sessions = 0, truncated = false;
 	for (const path of paths.slice(0, MAX_SESSIONS)) {
 		sessions++;
-		const file = readMetricsFile(path, limit);
+		const file = await readMetricsFile(path, limit, signal);
 		if (file.more) truncated = true;
 		for (const turn of file.turns) {
 			if (turns.length >= limit) return { turns, sessions, available: paths.length, truncated: true };
@@ -115,10 +105,10 @@ export function summarizeInsights(turns: readonly Turn[]) {
 			.sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
 			.map(([name]) => name),
 	})).sort((a, b) => b.count - a.count || a.cause.localeCompare(b.cause));
-	const metric = (values: number[]) => ({
-		values,
-		p50: percentile(values, 0.5), p90: percentile(values, 0.9), p95: percentile(values, 0.95),
-	});
+	function metric(values: number[]) {
+		const at = quantiles(values);
+		return { values, p50: at(0.5), p90: at(0.9), p95: at(0.95) };
+	}
 	return {
 		count: turns.length, ok, failed: bad, output, okOutput, reasoning, input, cacheRead, cacheWrite,
 		cost, estimated, cacheHit: prompt ? cacheRead / prompt * 100 : undefined,

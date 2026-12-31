@@ -32,17 +32,45 @@ swarm         {"action":"close","summary":"Review complete; no changes made."}
 
 ### Coordinator controls
 
-- **`swarm`** `add` accepts `name`, `brief`, `tasks`, `n`, `agent`, `model`, `workspace`, `fork`, `channels` and `title`. Supply at least a brief or tasks. `tasks` is an array of strings: each worker receives the shared brief and just its own task. `n` defaults to the length of `tasks` or 1. Without explicit tasks, numbered shards are instructed to partition a stable list by position. Prefer explicit tasks for work that cannot be divided mechanically. Assign separate files to concurrent writers. Names are case-insensitive, start with an ASCII letter and allow letters, digits, underscores and hyphens (32 characters including shard suffix). A batch has up to 8 workers; a team has up to 16. Startup is parallel; failures are reported per name.
+- **`swarm`** `add` accepts `name`, `brief`, `tasks`, `n`, `agent`, `model`, `speed`, `workspace`, `fork`, [`session`](#continue-a-saved-session), `thinking` (with `session` only), `channels` and `title`. Supply at least a brief or tasks. `tasks` is an array of strings: each worker receives the shared brief and just its own task. `n` defaults to the length of `tasks` or 1. Without explicit tasks, numbered shards are instructed to partition a stable list by position. Prefer explicit tasks for work that cannot be divided mechanically. Assign separate files to concurrent writers. Names are case-insensitive, start with an ASCII letter and allow letters, digits, underscores and hyphens (32 characters including shard suffix). A batch has up to 8 workers; a team has up to 16. Startup is parallel; failures are reported per name.
 - `status` lists workers and the latest board ID; pass `name` for one worker. `title` labels the team or a named worker. `models` lists the session's scoped models, or available models if unscoped. `model` changes an idle worker by `name` and `model` (`provider/id` or unambiguous ID).
 - `channel` takes `op`: `create` with `channel` and optional `topic`, `archive` with optional `summary`, `subscribe` or `unsubscribe` with `channel` and optional worker `name` (otherwise the coordinator), or `list`. Create channels before assigning them. `general` starts open and cannot be archived. Archived channels are read-only.
 - `kill` with `name` or `all: true` stops workers, keeping the team title, public posts and channels. Reusing a name starts a fresh worker, not a continuation.
 - `close` ends the team. It stops all workers, finishes outstanding waits with reason `closed`, discards pending reports, and clears the title, posts, message IDs, subscriptions and all custom channels (including archived ones). The next team starts with an empty `general`. Its optional `summary` is returned in the tool result only. Collect anything you need before closing. This does **not** delete saved Pi sessions or change the coordinator's task list.
 - **`swarm_wait`** waits for `name`, `names`, or all workers. `mode` is `all` (default) or `any`; already idle or failed workers count. A direct coordinator mention can return early. Instead, pass `since` and/or `channel` to wait for a board entry. `timeout_ms` is 0–300000, default 30000. Timeout or cancelling a wait does not kill workers. Use `kill` for that. There is no polling.
 
+### Request faster workers
+
+On explicit request, add `"speed":"fast"` or `"speed":"ultrafast"` to `swarm add`:
+
+```json
+{"action":"add","name":"reader","brief":"Review the migration.","speed":"fast"}
+```
+
+The choice applies to each shard and its follow-ups, including later mentions. It may cost more. Omit `speed` or set `"speed":"standard"` for normal requests, independent of the coordinator's `/speed`. A supported provider such as [pi-openai](../openai#worker-speed) must be installed for child Pi processes. An unavailable tier returns an error for that worker before any prompt is sent. Start a new worker to change the model or speed of an accelerated worker.
+
+### Continue a saved session
+
+Give one named worker the context of another saved Pi conversation. Use `/session` in the source to get its ID or `.jsonl` path. Example tool arguments:
+
+```text
+swarm         {"action":"add","name":"astra","session":"019b6f93-5b13","brief":"Continue the migration. Start with the last failing test."}
+swarm_wait    {"name":"astra"}
+post_message  {"message":"@astra now check the full suite."}
+swarm         {"action":"status","name":"astra"}
+```
+
+This **forks a private copy**. Nothing is written back to the original. `workers[0]` returns the worker `name`, `forked_from` (source ID) and `session_file` (copy). Use `@name` in `post_message` for follow-ups, not another `add`. The coordinator can retrieve the path again with `status`. Stop the worker before opening its copy with `pi --session <session_file>`.
+
+- Use a full ID, unique prefix or path. The [shared worker rules](../workers#saved-session-forks) apply. Wait for the source to settle. Only the last persisted branch is used for model context. The source project's **actual working directory** is shared, so coordinate file changes.
+- Omit `workspace`, `fork` and `context_ids`. No sharding. Omit `model` to keep the saved model instead of worker and template defaults. To override it at launch, add `"model":"provider/model-id"` or `"model":"inherit"` for the coordinator's model. Omit `thinking` to keep the recorded effort independently of the model, or set it to `off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`. The effective model must be available in scope and support that effort, including any scope pin.
+- Review **saved → effective** values before approving: the chosen provider receives the active history. Pi's replay rules apply; encrypted reasoning or checkpoints may be incompatible. Use the original model if necessary. `swarm model` cannot switch a saved-session worker after confirmation.
+- Check the TUI/RPC confirmation carefully. The worker uses normal Swarm instructions, the coordinator's active collaboration and core tools (optionally narrowed by `agent`), `--no-approve` and no MCP, not the source terminal's permissions. **Reports and posts are public to the team.** Other members can wake the worker. Use Subagent instead when replies should not be posted to a shared board.
+
 ### Selected context and shared tasks
 
 - Instead of copying a session, `swarm add` can take `context_ids` (1–8 active-branch user or assistant entry IDs, up to 16,000 characters total). Find IDs with `context_search` in [pi-history](../history). They are quoted as reference material for **each** new worker. Don't combine with `fork`. Share only content appropriate for the worker provider.
-- With [pi-tasks](../tasks) and both task list/update tools enabled, `share_tasks: ["t1", "t2"]` grants the new workers access to those specific IDs. This is separate from the per-worker assignment strings in `tasks`. Workers use `swarm` actions `task_list`, `task_claim` and `task_complete`; the latter two require `task_id`. The host checks ownership and dependencies and never exposes notes. An owner like `@reader` refers to the logical worker handle. Stopping a worker does not reassign unfinished work: the coordinator can use `task_update` to reassign it.
+- With [pi-tasks](../tasks), enable `task_list` and `task_write`. `share_tasks: ["Build API", "Test API"]` grants access to those current tasks, not to future tasks with the same names. This is separate from the assignment strings in `tasks`. Workers use `swarm` actions `task_list`, `task_claim` and `task_complete`; the latter two take the current name in `task`. The host checks ownership and dependencies and never exposes notes. A rename preserves the grant. Stopping a worker does not reassign unfinished work: the coordinator can use `task_write` to reassign it.
 - Without `share_tasks`, no worker can inspect or update the checklist through this interface. The normal OS permission model still applies.
 
 ### Shared messages
@@ -55,7 +83,7 @@ swarm         {"action":"close","summary":"Review complete; no changes made."}
 
 ## Context and files
 
-Workers start with a separate conversation unless `fork: true` copies the saved coordinator session. Forking can expose earlier conversation content to the selected worker model. For new workers a one-off model overrides the [user-selected worker model](../workers#default-model), then the template and coordinator. `agent: "reader"` requests only `agents/reader.md` under Pi's user agent directory. The Markdown body supplies extra instructions; optional `model` and `tools` frontmatter provide a default model and narrow the active built-in tools. `tools` accepts a list or comma-separated names. Explicit model selection takes priority. Project templates are not searched. Collaboration tools must also be active in the parent.
+Workers start fresh unless `fork: true` copies the saved coordinator session or `session` copies another saved session. Forking can expose earlier conversation content to the selected worker model. For new workers a one-off model overrides the [user-selected worker model](../workers#default-model), then the template and coordinator. `agent: "reader"` requests only `agents/reader.md` under Pi's user agent directory. The Markdown body supplies extra instructions; optional `model` and `tools` frontmatter provide a default model and narrow the active built-in tools. `tools` accepts a list or comma-separated names. Explicit model selection takes priority. Project templates are not searched. Collaboration tools must also be active in the parent.
 
 `workspace: "inherit"` (default) uses the same working directory. `share` creates a Git worktree with tracked local edits copied in; `branch` starts a clean worktree from HEAD on a separate branch. Neither isolated mode copies untracked files. These are working directories, **not security sandboxes**. Workers run as the local user with the selected tools. No merge is performed. Inspect `status` for paths and branches. On cleanup, check warnings for retained dirty or unmerged worktrees.
 

@@ -1,5 +1,5 @@
 import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { Text, TruncatedText } from "@earendil-works/pi-tui";
+import { toolText } from "@nothankyouzzz/pi-kit/extension";
 import { publishActivity } from "@nothankyouzzz/pi-contracts/activity";
 import { isWorker } from "@nothankyouzzz/pi-contracts";
 import { ask } from "./dialog.ts";
@@ -18,20 +18,12 @@ function result(details: Response, text: string) {
 	return { content: [{ type: "text" as const, text }], details, structuredContent: details };
 }
 
-function toolText(text: string, expanded = false) {
-	const component = expanded ? new Text(text, 0, 0) : new TruncatedText(text, 0, 0);
-	return {
-		invalidate: () => component.invalidate(),
-		// A wide grapheme cannot fit a one-column text component.
-		render: (width: number) => width >= 2 ? component.render(width) : width === 1 ? ["…"] : [],
-	};
-}
-
 export const tool: ToolDefinition<typeof parameters, Response> = {
 	name: "ask_question",
 	label: "Ask question",
 	description: "Ask for decisions that need user input. Offer at least two alternatives per question and group related questions. Do not ask for secrets. Text output is limited to 50,000 bytes or 1,999 lines.",
 	promptSnippet: "Collect user choices, including optional free-text replies",
+	promptGuidelines: ["Use ask_question when a consequential choice needs user input. Check available context first and group related decisions."],
 	exposure: "model-only",
 	executionMode: "sequential",
 	parameters,

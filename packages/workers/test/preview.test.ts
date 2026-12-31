@@ -282,7 +282,6 @@ test("adjacent peers keep per-recipient scroll, multiline drafts, permissions an
 });
 
 test("switching respects configured bindings, preserves close semantics and rejects replacement drift", async () => {
-	let seen = "nothing";
 	const keys = {
 		matches(data: string, binding: string) {
 			if (binding === "tui.input.tab") return data === "<next>";

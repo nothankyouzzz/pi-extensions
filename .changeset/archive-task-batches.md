@@ -2,4 +2,4 @@
 "@nothankyouzzz/pi-tasks": minor
 ---
 
-Automatically archive finished task batches, including old sessions. Reopen individual tasks and keep dependency and worker access intact.
+Use task_write to edit a batch by name in a single transaction. Automatically close finished batches and keep /tasks archived read-only.

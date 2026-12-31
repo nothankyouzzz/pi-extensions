@@ -2,13 +2,16 @@ import { stripTerminalSequences } from "@earendil-works/pi-tui";
 
 /** Multi-line message text: no terminal escapes, bidi overrides or raw C0/C1
  * controls. Newlines and indentation survive for readable previews. */
-export function sanitizeMessage(text: string): string {
+export function displayText(text: string): string {
 	return stripTerminalSequences(text)
 		.replace(/\r\n?/g, "\n")
 		.replace(/[\p{Bidi_Control}\u2028\u2029]/gu, "")
 		.replace(/\t/g, "  ")
-		.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "")
-		.trim();
+		.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "");
+}
+
+export function sanitizeMessage(text: string): string {
+	return displayText(text).trim();
 }
 
 /** Shorten without splitting a surrogate pair in the middle. */

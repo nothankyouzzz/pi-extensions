@@ -259,7 +259,7 @@ test("/insights saved is explicit opt-in, excludes other projects and never expo
 	assert.equal(existsSync(join(h.dir, "metrics.json")), false);
 });
 
-test("saved metric reading is bounded and collapses copied fork entries", () => {
+test("saved metric reading is bounded and collapses copied fork entries", async () => {
 	const dir = mkdtempSync(fileURLToPath(new URL("insights-read-", import.meta.url)));
 	try {
 		const one = join(dir, "one.jsonl");
@@ -270,13 +270,13 @@ test("saved metric reading is bounded and collapses copied fork entries", () => 
 			message: { role: "user", content: "SECRET", timestamp: 1 } };
 		writeFileSync(one, [turn(1), message, turn(2), turn(3), turn(4)].map(x => JSON.stringify(x)).join("\n"));
 		writeFileSync(two, [turn(4), turn(5)].map(x => JSON.stringify(x)).join("\n"));
-		assert.deepEqual(readMetricsFile(one, 2), { turns: [turn(3).data, turn(4).data], more: true });
-		const loaded = loadSavedInsights([one, two], 2);
+		assert.deepEqual(await readMetricsFile(one, 2), { turns: [turn(3).data, turn(4).data], more: true });
+		const loaded = await loadSavedInsights([one, two], 2);
 		assert.equal(loaded.truncated, true);
 		assert.equal(loaded.sessions, 2);
 		assert.equal(loaded.available, 2);
 		assert.ok(loaded.turns.length <= 2);
-		const deduped = loadSavedInsights([one, two], 10);
+		const deduped = await loadSavedInsights([one, two], 10);
 		assert.equal(deduped.truncated, false);
 		assert.deepEqual(deduped.turns.map(t => t.timestamp), [1, 2, 3, 4, 5]);
 	} finally {

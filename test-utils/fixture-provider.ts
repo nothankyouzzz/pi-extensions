@@ -2,7 +2,7 @@
 import { appendFileSync, existsSync, writeFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { randomUUID } from "node:crypto";
-import { createAssistantMessageEventStream, type AssistantMessage, type ToolCall } from "@earendil-works/pi-ai";
+import { createAssistantMessageEventStream, getCurrentSystemMessage, getCurrentTools, type AssistantMessage, type ToolCall } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 export default function fixture(pi: ExtensionAPI) {
@@ -60,12 +60,16 @@ export default function fixture(pi: ExtensionAPI) {
 			} else if (kind === "subagent" && input.includes("check-nesting")) {
 				call = { name: "invoke_subagent", args: { type_name: "self", role: "Leaf", prompt: "Report the result." } };
 			} else if (kind === "swarm" && input.includes("check-board")) {
-				call = { name: "swarm", args: { action: "task_claim", task_id: "t1" } };
+				call = { name: "swarm", args: { action: "task_claim", task: "Check package" } };
 			} else if (kind === "swarm" && last?.role === "toolResult" && last.toolName === "swarm" && !last.isError) {
 				const claimed = JSON.stringify(last.content).includes("in_progress");
-				call = claimed ? { name: "swarm", args: { action: "task_complete", task_id: "t1" } } : { name: "post_message", args: { message: "shared ping" } };
+				call = claimed ? { name: "swarm", args: { action: "task_complete", task: "Check package" } } : { name: "post_message", args: { message: "shared ping" } };
 			}
 			log("model", { model: model.id, thinking: pi.getThinkingLevel(), call: call?.name, offered: pi.getActiveTools(),
+				declared: getCurrentTools(context.messages).map(t => t.name),
+				scriptTools: getCurrentSystemMessage(context.messages)?.sections?.script_tools,
+				saved: context.messages.some(m => m.role === "user" && JSON.stringify(m.content).includes("saved-only-marker")),
+				priorTask: context.messages.slice(0, -1).some(m => m.role === "user" && JSON.stringify(m.content).includes("first-fork-task")),
 				reports: input.includes("delegated ping") && input.includes("second ping") });
 			const out: AssistantMessage = {
 				role: "assistant", api: model.api, provider: model.provider, model: model.id, content: [],

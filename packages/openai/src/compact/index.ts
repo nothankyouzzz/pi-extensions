@@ -24,9 +24,21 @@ function readCheckpoint(entry: CompactionEntry | null) {
 	return { entry, state: native };
 }
 
-// Never search behind a newer text summary, including after /tree or /resume.
-function active(ctx: ExtensionContext) {
-	return readCheckpoint(getLatestCompactionEntry(ctx.sessionManager.getBranch()));
+// Input, context and final payload validation often inspect the same leaf.
+// Cache only checkpoint selection; never cache a route or consent decision.
+function checkpointReader(pi: ExtensionAPI) {
+	let cached: { id: string; leaf: string | null; value: ReturnType<typeof readCheckpoint> } | undefined;
+	const clear = () => { cached = undefined; };
+	pi.on("session_tree", clear);
+	pi.on("session_start", clear);
+	pi.on("session_shutdown", clear);
+	return (ctx: ExtensionContext) => {
+		const sm = ctx.sessionManager, id = sm.getSessionId(), leaf = sm.getLeafId();
+		if (cached?.id === id && cached.leaf === leaf) return cached.value;
+		const value = readCheckpoint(getLatestCompactionEntry(sm.getBranch()));
+		cached = { id, leaf, value };
+		return value;
+	};
 }
 
 // Capture only the validated item, not the live session. Each follow-up must
@@ -42,6 +54,7 @@ export const prepareSideContext: NonNullable<ProviderCapabilities["prepareSideCo
 };
 
 export function registerCompaction(pi: ExtensionAPI) {
+	const active = checkpointReader(pi);
 	const handoff = createHandoff(pi, active);
 
 	pi.registerMarkdownTransformer(text => text.startsWith(marker)

@@ -1,6 +1,6 @@
 # @nothankyouzzz/pi-permissions
 
-Opt-in, scoped allow / ask / deny rules for exact Pi tool names. The extension observes `tool_call`, explains which rule matched, and blocks denied or unconfirmed calls. It is a tool filter and audit aid, **not** an OS sandbox. No rules are active until you add them.
+Opt-in, scoped allow / ask / deny rules for Pi tool names and effect groups. The extension observes `tool_call`, explains which rule matched, and blocks denied or unconfirmed calls. It is a tool filter and audit aid, **not** an OS sandbox. No rules are active until you add them.
 
 From the [source checkout](../../README.md), run `pi -e ./packages/permissions`, or install the package and `/reload`.
 
@@ -14,7 +14,7 @@ From the [source checkout](../../README.md), run `pi -e ./packages/permissions`,
 ```
 
 - The scope defaults to `session`. `project` must be chosen explicitly and requires the current project to be trusted.
-- `<tool>` is an exact Pi tool name such as `bash`, `write`, `read` or `mcp__docs__search`. Wildcards, patterns and spaces are rejected; matching is case-sensitive and does not inspect tool arguments.
+- `<tool>` is an exact Pi tool name such as `bash`, `write`, `read` or `mcp__docs__search`. Wildcards, patterns and spaces are rejected; matching is case-sensitive. The worker group distinguishes launching a team from inspecting it.
 - `[reason]` is optional trailing single-line text (up to 200 characters) shown in the matched-rule explanation. Do not put secrets in a reason: it appears in prompts and block messages.
 - `/permissions list` shows session rules, project rules (or why they are ignored/unavailable), and a reminder that rules are not OS isolation.
 - `/permissions remove` with no matching rule is a warning, not an error. Invalid commands change nothing.
@@ -31,7 +31,18 @@ Examples:
 
 ## Evaluation
 
-For each `tool_call`, the first rule for that exact tool name wins: a session rule overrides a project rule. With no matching rule, the tool follows normal Pi behavior. Rules never mutate tool input, activate tools or add rules on their own.
+Per name, a session rule overrides the project rule. The most restrictive matching name or group wins (deny, then ask, then allow). A direct allow does not bypass a denied group.
+
+| Group | Covered operations |
+| --- | --- |
+| `shell.execute` | Bash, PowerShell and job_start, including /loop preflight and verify's nested jobs |
+| `filesystem.read` | read, ls, find, grep, change_summary, verify and workspace batch reads/edits |
+| `filesystem.write` | edit, write and workspace batch edits |
+| `worker.spawn` | invoke_subagent and swarm add |
+
+Workspace tools inherit the applicable read and edit rules. Artifact calls inherit the source tool's rule. These are known tool effects, not inferences about shell scripts or third-party code.
+
+With no matching rule, the tool follows normal Pi behavior. Rules never mutate tool input, activate tools or add rules on their own.
 
 | Rule | Result |
 | --- | --- |
@@ -92,6 +103,12 @@ host.evaluate("write"); // { action: "ask", rule: {...}, reason: "Matched ask ru
 
 `createHostPolicy()` exposes `evaluate(toolName)`, `rules(scope?)`, `add(...)`, `remove(scope, tool)`, and `replace(scope, rules)`. `parseProjectFile` / `serializeProjectFile` validate and write the versioned project format. A host must still make its own noninteractive decision: block `ask` when it cannot get explicit interactive approval, and never let `allow` override its own checks. The policy object is a snapshot/helper, not OS enforcement.
 
+### Background jobs
+
+Agent starts and stops use the same `tool_call` rules as any other tool. Rules for `bash`, `job_start` and `job_stop` are independent. To cover all three shell execution paths, use `/permissions add ask shell.execute`. For `ask`, the local dialog includes the requested command and directory or the job id. This preview does not affect rule matching or enter block messages. [Jobs](../jobs) still requires a trusted interactive project.
+
+**Renamed tools:** Rules for `monitor_start` and `monitor_stop` apply to `job_start` and `job_stop`. `job_status` inherits `monitor_list` and `monitor_read`; `task_write` inherits `task_create`, `task_update` and `task_archive`; `task_list` inherits `task_get`. A session rule for the new tool takes precedence over project rules. Old session rules override only their original operation; combined restrictions use deny before ask before allow. No stored file is migrated or overwritten. If status requires approval or is denied, automatic results omit command text and logs.
+
 ### Scheduled job command check (LOOP)
 
 For optional scheduled shell jobs, the extension offers the same rule check on Pi's event bus channel `pi.job-permission.v1`:
@@ -103,15 +120,15 @@ import { JOB_PERMISSION_CHANNEL } from "../../permissions/src/index.ts";
 
 let check: ((ctx: ExtensionContext) => { decision: "allow" | "ask" | "deny"; reason: string }) | undefined;
 pi.events.emit(JOB_PERMISSION_CHANNEL, (offer) => { if (typeof offer === "function") check = offer; });
-const result = check?.(ctx); // synchronous, evaluates the exact `monitor_start` tool rule
+const result = check?.(ctx); // synchronous, evaluates the exact `job_start` tool rule
 ```
 
-The callback takes the current `ExtensionContext`, refreshes trusted project rules for that context, and evaluates the existing session/project rule for exact tool `monitor_start`. It returns `allow`, `ask` or `deny` with a reason explaining the matched rule, or `{ decision: "allow", reason: "No explicit rule" }` when no rule matches. A malformed trusted project file returns `deny` with the load error. It does not read commands, execute anything, save rules or grant powers. The scheduler still requires its own explicit approval for every batch; an `ask` or `deny` rule prevents the next automatic launch. Add rules with `/permissions add ask monitor_start confirm scheduled jobs` (or `deny` / `allow`).
+The callback takes the current `ExtensionContext`, refreshes trusted project rules for that context, and evaluates the existing session/project rule for exact tool `job_start`. It returns `allow`, `ask` or `deny` with a reason explaining the matched rule, or `{ decision: "allow", reason: "No explicit rule" }` when no rule matches. A malformed trusted project file returns `deny` with the load error. It does not read commands, execute anything, save rules or grant powers. The scheduler still requires its own explicit approval for every batch; an `ask` or `deny` rule prevents the next automatic launch. Add rules with `/permissions add ask job_start confirm scheduled jobs` (or `deny` / `allow`).
 
 ## Limits
 
 - Only Pi `tool_call` events are filtered. User `!` shell commands, hooks, other extensions' internal work, provider requests, process spawning outside tools, and OS permissions are not covered.
-- Rules select whole tools, not commands, paths, arguments or network targets. `allow bash` allows every bash call; `deny write` blocks every write tool call. No shell parsing or path matching is attempted, and nothing here is a security boundary.
+- Rules select tools or known capability groups, not shell text, path patterns or network targets. `allow bash` allows every bash call; `deny write` blocks every write tool call. No shell parsing or path matching is attempted, and nothing here is a security boundary.
 - An allowed tool can still do anything its own implementation allows. The extension never grants a new capability, never changes the active tool list and never executes commands.
 - Block reasons include only the matched tool name, action, scope and user-provided reason (or load-error summary), not tool input or file contents.
 

@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { openWorkspace } from "../dist/workspace.js";
+import { openWorkspace, workspaceBatch } from "../dist/workspace.js";
 
 function project(t: TestContext) {
 	const home = mkdtempSync(join(tmpdir(), "pi-git-"));
@@ -61,6 +61,18 @@ test("share carries only tracked edits, including staged binary data; branch sta
 	assert.match((await job.release())!, /Kept/);
 	assert.equal(readFileSync(join(job.cwd, "data"), "utf8"), "worker");
 	assert.equal(readFileSync(join(cwd, "data"), "utf8"), "edited");
+});
+
+test("a batch pins the same tracked patch, but the next launch sees new edits", async t => {
+	const { cwd } = project(t);
+	const open = workspaceBatch(openWorkspace);
+	writeFileSync(join(cwd, "data"), "first");
+	const a = await open(cwd, "share", "a");
+	writeFileSync(join(cwd, "data"), "second");
+	const b = await open(cwd, "share", "b");
+	const c = await workspaceBatch(openWorkspace)(cwd, "share", "c");
+	assert.deepEqual([a, b, c].map(w => readFileSync(join(w.cwd, "data"), "utf8")), ["first", "first", "second"]);
+	await Promise.all([a, b, c].map(w => w.release()));
 });
 
 test("release retains new commits, ignored files and untracked changes", async t => {

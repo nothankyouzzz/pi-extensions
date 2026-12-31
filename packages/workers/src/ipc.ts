@@ -5,6 +5,8 @@ import { type PoolOptions, record } from "./types.ts";
 // There is only one upstream IPC channel per worker process. Listen only
 // while a call is outstanding: a permanent message listener pins Node's IPC fd.
 const channel = "pi-workers/v1";
+export const speedReady = "pi-workers:speed-ready";
+export const inputRefused = "pi-workers:input-refused";
 const pending = new Map<string, (error?: unknown, value?: unknown) => void>();
 
 function receive(message: unknown) {

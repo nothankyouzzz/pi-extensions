@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { JobManager } from "../src/manager.ts";
+import { offer } from "@nothankyouzzz/pi-kit/extension";
 import { commandContext, createHarness, tempDir, waitUntil } from "./helpers.ts";
 
 function setup(t: TestContext) {
@@ -54,12 +55,14 @@ test("a retained match need not wait for a newline, and unsubscribe leaves the j
 test("only explicit, confirmed, idle watches wake once, never with command, match text or logs", async t => {
 	const h = createHarness(t);
 	const c = h.context(tempDir(t));
+	const hits: string[] = [];
+	offer(h.pi, "pi.jobs.watch.v1", event => { hits.push(event); });
 	let idle = true;
 	const ctx = commandContext(c.ctx, { isIdle: () => idle, hasPendingMessages: () => false,
 		ui: { ...c.ctx.ui, getEditorText: () => "" } });
 	const run = (args: string) => h.command("jobs").handler(args, ctx);
 	async function start() {
-		const result = await h.tool("monitor_start").execute("start", { command: "sleep 0.2; printf 'PRIVATE\\nPRIVATE\\n'" }, undefined, undefined, c.ctx);
+		const result = await h.tool("job_start").execute("start", { command: "sleep 0.2; printf 'PRIVATE\\nPRIVATE\\n'" }, undefined, undefined, c.ctx);
 		return result.details.job.id as string;
 	}
 	const id = await start();
@@ -80,12 +83,27 @@ test("only explicit, confirmed, idle watches wake once, never with command, matc
 	await waitUntil(() => h.activity.some(e => e.id === third && e.state === "done"), "done");
 	assert.equal(h.messages.length, 1);
 	assert.ok(!c.notices.some(n => n.text.startsWith("Job " + third + ":")));
+	assert.deepEqual(hits, ["matched", "done"], "one private signal per hit, whether the approved wake runs or falls back");
+});
+
+test("a failing desktop listener cannot invalidate an already delivered watch", async t => {
+	const h = createHarness(t);
+	const c = h.context(tempDir(t));
+	let calls = 0;
+	offer(h.pi, "pi.jobs.watch.v1", () => { calls++; throw new Error("offline"); });
+	const start = await h.tool("job_start").execute("start", { command: "exit 2" }, undefined, undefined, c.ctx);
+	const { id } = start.details.job;
+	await h.command("jobs").handler("watch " + id, commandContext(c.ctx));
+	await waitUntil(() => h.activity.some(e => e.id === id && e.state === "failed"), "failed");
+	assert.equal(calls, 1);
+	assert.ok(h.activity.find(e => e.id === id && e.state === "failed")?.notified);
+	assert.equal(c.notices.filter(n => n.text.startsWith("Job " + id + ":")).length, 1);
 });
 
 test("a branch switch while waiting for consent cancels the subscription", async t => {
 	const h = createHarness(t);
 	const c = h.context(tempDir(t));
-	const start = await h.tool("monitor_start").execute("start", { command: "sleep 10" }, undefined, undefined, c.ctx);
+	const start = await h.tool("job_start").execute("start", { command: "sleep 10" }, undefined, undefined, c.ctx);
 	c.setConfirm(() => { h.emit("session_tree", {}, c.ctx); return true; });
 	await h.command("jobs").handler("watch --wake " + start.details.job.id, commandContext(c.ctx));
 	assert.deepEqual(h.messages, []);

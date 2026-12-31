@@ -1,9 +1,9 @@
-import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { generateDiffString, truncateHead, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { offerActivityPanel } from "@nothankyouzzz/pi-contracts/activity";
 import { isWorker } from "@nothankyouzzz/pi-contracts";
-import { showError, plainLine } from "@nothankyouzzz/pi-kit/extension";
+import { branchScope, offer, showError, plainLine } from "@nothankyouzzz/pi-kit/extension";
 import { CheckpointBook, type TrackedChange } from "./checkpoints.ts";
-import { RewindFileError } from "./files.ts";
+import { readTrackedFile, resolveTrackedPath, RewindFileError } from "./files.ts";
 import { listText } from "./format.ts";
 import { createRewindPanel, type RewindAction } from "./panel.ts";
 
@@ -24,6 +24,7 @@ export default function rewind(pi: ExtensionAPI) {
 	if (isWorker()) return;
 	const book = new CheckpointBook();
 	let restoring = false;
+	let endTurn: (() => void) | undefined;
 
 	function updateStatus(ctx: ExtensionContext): void {
 		if (!ctx.hasUI) return;
@@ -116,14 +117,15 @@ export default function rewind(pi: ExtensionAPI) {
 			return;
 		}
 		const changes = book.list();
-		const snapshot = review === "last" ? changes.filter(item => item.turn === changes[0].turn) : changes;
+		const snapshot = review === "last" ? changes.filter(item => item.turn === changes[0].turn)
+			: review === "request" ? book.review("request") : changes;
 		const byId = new Map(snapshot.map(change => [change.id, change]));
 		let action: RewindAction | undefined;
 		try {
 			action = await ctx.ui.custom<RewindAction | undefined>((tui, theme, keys, done) =>
 				createRewindPanel({
 					changes: snapshot,
-					review: review === "last" ? "Last captured turn" : review ? "Session edits" : undefined,
+					review: review === "last" ? "Last captured turn" : review === "request" ? "Last captured request" : review ? "Session edits" : undefined,
 					enabled: book.enabled,
 					theme,
 					keys,
@@ -143,36 +145,42 @@ export default function rewind(pi: ExtensionAPI) {
 		else await restoreChange(change, ctx);
 	}
 
-	pi.on("session_start", (_event, ctx) => {
-		book.reset();
-		restoring = false;
+	function stopCapture(ctx: ExtensionContext, reset = false) {
+		endTurn?.();
+		endTurn = undefined;
+		if (reset) { book.reset(); restoring = false; }
+		else book.disable();
 		updateStatus(ctx);
-	});
+	}
+	branchScope(pi, ctx => stopCapture(ctx, true));
 
-	pi.on("session_tree", (_event, ctx) => {
-		book.reset();
-		restoring = false;
-		updateStatus(ctx);
-	});
-
-	pi.on("session_shutdown", (_event, ctx) => {
-		book.reset();
-		restoring = false;
-		updateStatus(ctx);
+	pi.on("before_agent_start", event => { if (event.messageType === "user") book.beginRequest(); });
+	offer(pi, "pi.changes.record.v1", files => book.recordBatch(files));
+	offer(pi, "pi.changes.review.v1", async (cwd, scope, path) => {
+		const generation = book.generation;
+		if (!book.enabled) throw new Error("Enable /rewind on before editing to review captured changes.");
+		const records = book.review(scope).filter(c => path === undefined || c.path === path);
+		if (path && !records.length) throw new Error("No captured edits for that path.");
+		const output = [];
+		for (const record of records) {
+			const target = await resolveTrackedPath(cwd, record.path);
+			if (target.root !== record.root || book.generation !== generation) throw new Error("Edit scope changed.");
+			const file = await readTrackedFile(target).catch(() => undefined);
+			const current = !!file?.exists && file.identity === record.identity && file.text === record.after;
+			const patch = path ? truncateHead(generateDiffString(record.before ?? "", record.after, 3).diff,
+				{ maxBytes: Math.floor(24000 / records.length), maxLines: 600 }) : undefined;
+			output.push({ path: record.path, tool: record.tool, turn: record.turn, request: record.request ?? 0,
+				created: record.before === undefined, current,
+				...(patch && { patch: patch.content.split("\n").map(line => plainLine(line)).join("\n"), truncated: patch.truncated }) });
+		}
+		if (book.generation !== generation || !book.enabled) throw new Error("Edit scope changed.");
+		return output;
 	});
 
 	pi.on("turn_start", (event, ctx) => {
 		if (!book.enabled) return;
-		if (!ctx.isProjectTrusted()) {
-			book.disable();
-			updateStatus(ctx);
-			return;
-		}
+		if (!ctx.isProjectTrusted()) return stopCapture(ctx);
 		book.beginTurn(event.turnIndex);
-	});
-
-	pi.on("turn_end", (event) => {
-		book.endTurn(event.turnIndex);
 	});
 
 	pi.on("agent_settled", () => {
@@ -182,22 +190,14 @@ export default function rewind(pi: ExtensionAPI) {
 	pi.on("tool_call", async (event, ctx) => {
 		if (restoring || !book.enabled) return;
 		if (event.toolName !== "edit" && event.toolName !== "write") return;
-		if (!ctx.isProjectTrusted()) {
-			book.disable();
-			updateStatus(ctx);
-			return;
-		}
+		if (!ctx.isProjectTrusted()) return stopCapture(ctx);
 		await book.toolCall(event.toolCallId, event.toolName, event.input, ctx);
 	});
 
 	pi.on("tool_result", async (event, ctx) => {
 		if (restoring || !book.enabled) return;
 		if (event.toolName !== "edit" && event.toolName !== "write") return;
-		if (!ctx.isProjectTrusted()) {
-			book.disable();
-			updateStatus(ctx);
-			return;
-		}
+		if (!ctx.isProjectTrusted()) return stopCapture(ctx);
 		const change = await book.toolResult(event.toolCallId, event.isError, ctx);
 		if (change) updateStatus(ctx);
 	});
@@ -224,16 +224,17 @@ export default function rewind(pi: ExtensionAPI) {
 				}
 				try {
 					await book.enable(ctx.cwd);
+					if (!book.enabled) return;
+					endTurn ??= pi.on("turn_end", event => book.endTurn(event.turnIndex));
 					updateStatus(ctx);
-					announce(ctx, "Rewind on · recording edit and write checkpoints in memory for this session.", "info");
+					announce(ctx, "Rewind on · recording edit and write checkpoints in memory for this session. Captured patches are available to change_summary.", "info");
 				} catch (error) {
 					announce(ctx, `Rewind could not start: ${formatError(error)}`, "error");
 				}
 				return;
 			}
 			if (action === "off") {
-				book.disable();
-				updateStatus(ctx);
+				stopCapture(ctx);
 				announce(ctx, book.size
 					? `Rewind off · capture stopped · ${book.size} existing change${book.size === 1 ? "" : "s"} remain available for review until this session ends.`
 					: "Rewind off · capture stopped.", "info");

@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import {
 	createEventBus, SessionManager, type ExtensionAPI, type ExtensionCommandContext, type ExtensionToolContext,
@@ -12,8 +11,7 @@ import { offerSideEditor } from "@nothankyouzzz/pi-contracts/side";
 import { KeybindingsManager, stripTerminalSequences, TUI_KEYBINDINGS, type Component } from "@earendil-works/pi-tui";
 import { theme } from "../../../test-utils/tui.ts";
 import diff from "../src/index.ts";
-
-const flush = () => new Promise(resolve => setImmediate(resolve));
+import { commit, git, makeRepo, write } from "./fixture.ts";
 
 function withHostEnv<T>(fn: () => T): T {
 	const saved = {
@@ -33,44 +31,6 @@ function withHostEnv<T>(fn: () => T): T {
 	}
 }
 
-function testEnv(): NodeJS.ProcessEnv {
-	const env: NodeJS.ProcessEnv = { ...process.env };
-	for (const key of Object.keys(env)) {
-		if (key === "GIT_DIR" || key === "GIT_WORK_TREE" || key === "GIT_INDEX_FILE" || key === "GIT_EXTERNAL_DIFF" || key.startsWith("GIT_CONFIG_")) {
-			delete env[key];
-		}
-	}
-	env.GIT_CONFIG_GLOBAL = "/dev/null";
-	env.GIT_CONFIG_SYSTEM = "/dev/null";
-	env.GIT_TERMINAL_PROMPT = "0";
-	env.GIT_PAGER = "cat";
-	env.PAGER = "cat";
-	return env;
-}
-
-function git(cwd: string, ...args: string[]): string {
-	return execFileSync("git", args, { cwd, env: testEnv(), encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
-}
-
-function makeRepo(t: TestContext): string {
-	const cwd = mkdtempSync(join(tmpdir(), "pi-diff-ext-"));
-	t.after(() => rmSync(cwd, { recursive: true, force: true }));
-	git(cwd, "init", "-q", "-b", "main");
-	git(cwd, "config", "user.email", "test@example.com");
-	git(cwd, "config", "user.name", "Test");
-	return cwd;
-}
-
-function write(cwd: string, path: string, content: string | Buffer) {
-	mkdirSync(dirname(join(cwd, path)), { recursive: true });
-	writeFileSync(join(cwd, path), content);
-}
-
-function commit(cwd: string, message = "commit") {
-	git(cwd, "add", "-A", "--");
-	git(cwd, "commit", "-q", "-m", message);
-}
-
 interface HarnessOptions {
 	cwd: string;
 	mode?: string;
@@ -78,7 +38,7 @@ interface HarnessOptions {
 	rows?: number;
 }
 
-function harness(t: TestContext, options: HarnessOptions) {
+function harness(options: HarnessOptions) {
 	let command: RegisteredCommand | undefined;
 	let tool: ToolDefinition | undefined;
 	const drafts: string[] = [];
@@ -203,7 +163,7 @@ function changesFixture(t: TestContext) {
 test("registers /diff and change_summary for hosts, but nothing for workers", () => {
 	const plain = mkdtempSync(join(tmpdir(), "pi-diff-empty-"));
 	try {
-		const h = harness({} as TestContext, { cwd: plain });
+		const h = harness({ cwd: plain });
 		assert.ok(h.command);
 		assert.ok(h.tool);
 		assert.equal(h.tool!.name, "change_summary");
@@ -237,7 +197,7 @@ test("registers /diff and change_summary for hosts, but nothing for workers", ()
 
 test("trusted project is required before any Git access", async t => {
 	const cwd = changesFixture(t);
-	const h = harness(t, { cwd, trusted: false });
+	const h = harness({ cwd, trusted: false });
 	await h.run("");
 	assert.equal(h.customCalls, 0);
 	assert.equal(h.notices.length, 1);
@@ -251,7 +211,7 @@ test("trusted project is required before any Git access", async t => {
 test("non-repositories answer gracefully in TUI, text and tool paths", async t => {
 	const plain = mkdtempSync(join(tmpdir(), "pi-diff-nonrepo-"));
 	t.after(() => rmSync(plain, { recursive: true, force: true }));
-	const h = harness(t, { cwd: plain });
+	const h = harness({ cwd: plain });
 	await h.run("");
 	assert.equal(h.customCalls, 0);
 	assert.match(h.notices[0].text, /not a Git repository/);
@@ -262,7 +222,7 @@ test("non-repositories answer gracefully in TUI, text and tool paths", async t =
 
 test("TUI lists counts, opens a scrollable patch, switches modes and closes without side effects", async t => {
 	const cwd = changesFixture(t);
-	const h = harness(t, { cwd, rows: 24 });
+	const h = harness({ cwd, rows: 24 });
 	const before = JSON.stringify(h.session.getEntries());
 	const opened = h.run("");
 	await waitOpen(h);
@@ -317,7 +277,7 @@ test("TUI lists counts, opens a scrollable patch, switches modes and closes with
 
 test("? puts a bounded question and selected diff into the draft without submitting", async t => {
 	const cwd = changesFixture(t);
-	const h = harness(t, { cwd });
+	const h = harness({ cwd });
 	const before = JSON.stringify(h.session.getEntries());
 	const opened = h.run("");
 	await waitOpen(h);
@@ -337,14 +297,14 @@ test("? puts a bounded question and selected diff into the draft without submitt
 	assert.equal(h.closed, 1);
 
 	// Same action from inside the patch view while asking about the selected file.
-	const h2 = harness(t, { cwd });
+	const h2 = harness({ cwd });
 	const opened2 = h2.run("");
 	await waitOpen(h2);
 	h2.key("?");
 	await settle(opened2, "second draft question");
 	assert.match(h2.drafts[0], /Please review this change in a\.txt/);
 
-	const h3 = harness(t, { cwd });
+	const h3 = harness({ cwd });
 	const opened3 = h3.run("");
 	await waitOpen(h3);
 	h3.key("\r");
@@ -361,7 +321,7 @@ test("? puts a bounded question and selected diff into the draft without submitt
 
 test("? prefills an offered side editor and falls back to the main draft when unhandled", async t => {
 	const cwd = changesFixture(t);
-	const h = harness(t, { cwd });
+	const h = harness({ cwd });
 	const offers: string[] = [];
 	const stop = offerSideEditor(h.pi, async (_ctx, draft) => {
 		offers.push(draft);
@@ -381,7 +341,7 @@ test("? prefills an offered side editor and falls back to the main draft when un
 	assert.equal(h.closed, 1);
 	assert.equal(JSON.stringify(h.session.getEntries()), before);
 
-	const h2 = harness(t, { cwd });
+	const h2 = harness({ cwd });
 	const stop2 = offerSideEditor(h2.pi, async () => false);
 	t.after(stop2);
 	const opened2 = h2.run("");
@@ -397,7 +357,7 @@ test("? prefills an offered side editor and falls back to the main draft when un
 
 test("text mode and argument validation work without a TUI overlay", async t => {
 	const cwd = changesFixture(t);
-	const h = harness(t, { cwd, mode: "rpc" });
+	const h = harness({ cwd, mode: "rpc" });
 	await h.run("text");
 	assert.equal(h.customCalls, 0);
 	assert.equal(h.notices.length, 1);
@@ -414,8 +374,9 @@ test("text mode and argument validation work without a TUI overlay", async t => 
 	await h.run("nonsense");
 	assert.equal(h.notices[2].level, "warning");
 	assert.match(h.notices[2].text, /Usage: \/diff/);
+	assert.match(h.notices[2].text, /\brequest\b/);
 
-	const tui = harness(t, { cwd, rows: 24 });
+	const tui = harness({ cwd, rows: 24 });
 	const opened = tui.run("staged");
 	await waitOpen(tui);
 	assert.match(tui.draw(), /Diff · Staged vs HEAD/);
@@ -425,7 +386,7 @@ test("text mode and argument validation work without a TUI overlay", async t => 
 
 test("change_summary reports scope and includes a bounded patch only for a listed changed file", async t => {
 	const cwd = changesFixture(t);
-	const h = harness(t, { cwd });
+	const h = harness({ cwd });
 	const summary = await h.tool!.execute("id", { mode: "working" }, undefined, undefined, h.toolCtx);
 	const text = summary.content[0]?.type === "text" ? summary.content[0].text : "";
 	assert.match(text, /Working tree vs HEAD/);
@@ -469,7 +430,7 @@ test("change_summary reports scope and includes a bounded patch only for a liste
 test("change_summary truncates large patches and handles unavailable branch view", async t => {
 	const cwd = makeRepo(t);
 	write(cwd, "huge.txt", Array.from({ length: 1500 }, (_, i) => `line ${i} ${"padding ".repeat(4)}`).join("\n") + "\n");
-	const h = harness(t, { cwd });
+	const h = harness({ cwd });
 	const result = await h.tool!.execute("id", { path: "huge.txt" }, undefined, undefined, h.toolCtx);
 	const text = result.content[0]?.type === "text" ? result.content[0].text : "";
 	assert.match(text, /Empty repository|empty repository|empty tree/i);

@@ -3,7 +3,31 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, truncateSync, utimesSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { sessionFiles } from "../src/session-files.ts";
+import { open, readFile } from "node:fs/promises";
+import { sessionFiles, readJsonlRange, publishPrivateCopy } from "../src/session-files.ts";
+
+test("range cuts preserve complete lines, Unicode and exact offsets; copies never overwrite", async t => {
+	const root = mkdtempSync(join(tmpdir(), "pi-range-"));
+	t.after(() => rmSync(root, { force: true, recursive: true }));
+	const path = join(root, "file");
+	writeFileSync(path, "head\r\nα\nlast");
+	const rows: [string, number][] = [];
+	const visit = (line: string, next: number) => { rows.push([line, next]); };
+	await readJsonlRange(path, visit, { maxBytes: 9, maxLineBytes: 10 });
+	assert.deepEqual(rows.splice(0), [["α", 9], ["last", 13]]);
+	await readJsonlRange(path, visit, { maxBytes: 8, maxLineBytes: 10, from: "head" });
+	assert.deepEqual(rows, [["head", 6]]);
+	await assert.rejects(readJsonlRange(path, visit, { maxBytes: 13, maxLineBytes: 2, strict: true }), /exceeds/);
+	const handle = await open(path, "r");
+	try {
+		const copy = join(root, "copy.jsonl");
+		const discard = await publishPrivateCopy(handle, copy, {}, 6, 13, new AbortController().signal);
+		assert.equal(await readFile(copy, "utf8"), "{}\nα\nlast\n");
+		await assert.rejects(publishPrivateCopy(handle, copy, {}, 6, 13, new AbortController().signal), { code: "EEXIST" });
+		await discard();
+		await assert.rejects(readFile(copy), { code: "ENOENT" });
+	} finally { await handle.close(); }
+});
 
 test("bounded header discovery: one folder vs all, exact cwd, huge files and invalid headers", async t => {
 	const root = mkdtempSync(join(tmpdir(), "pi-headers-"));

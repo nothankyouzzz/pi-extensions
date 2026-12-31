@@ -482,6 +482,8 @@ test("branch changes, shutdown, reload and stale actions reset the list safely",
 	let pending = f.runCommand();
 	const component = f.component!;
 	assert.match(f.draw(), /two/);
+	f.emit("session_tree", { newLeafId: "old", oldLeafId: "old" });
+	assert.match(f.draw(), /two/);
 	f.emit("session_tree", { newLeafId: "new", oldLeafId: "old" });
 	await pending;
 	assert.deepEqual(component.render(80), []);

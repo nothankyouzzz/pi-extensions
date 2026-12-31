@@ -59,19 +59,26 @@ export function createHarness(t: TestContext, options: { worker?: boolean } = {}
 	const activity: Activity[] = [];
 	const messages: unknown[] = [];
 
+	const listeners = new Map<string, Set<(event: unknown) => void>>();
 	const events = {
 		emit(channel: string, event: unknown) {
 			if (channel === activityChannel) activity.push(structuredClone(event) as Activity);
+			for (const fn of listeners.get(channel) ?? []) fn(event);
 		},
-		on() {
-			return () => {};
+		on(channel: string, handler: (event: unknown) => void) {
+			const set = listeners.get(channel) ?? new Set<typeof handler>();
+			listeners.set(channel, set);
+			set.add(handler);
+			return () => set.delete(handler);
 		},
 	};
 	const pi = {
 		events,
 		on(name: string, handler: (event: unknown, ctx: unknown) => unknown) {
 			handlers.set(name, handler);
+			return () => handlers.delete(name);
 		},
+		getActiveTools: () => [...tools.keys()],
 		registerTool(tool: ToolDefinition<any, any, any>) {
 			tools.set(tool.name, tool);
 		},

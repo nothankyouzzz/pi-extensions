@@ -45,16 +45,33 @@ test("batch reserves unique names and sends disjoint tasks to parallel worktrees
 	assert.equal(started[0].config.fork, undefined);
 });
 
+test("explicit acceleration applies to the whole add batch and pins the worker model", async () => {
+	const { swarm, started, settle, add } = fixture();
+	await swarm.manage({ action: "add", name: "quick", brief: "Check", n: 2, speed: "ultrafast" }, { launch });
+	assert.deepEqual(started.map(s => s.config.speed), ["ultrafast", "ultrafast"]);
+	assert.equal(swarm.status("quick-1").workers[0].speed, "ultrafast");
+	settle("quick-1");
+	await assert.rejects(swarm.manage({ action: "model", name: "quick-1", model: "local/two" }), /accelerated/);
+	await assert.rejects(swarm.manage({ action: "status", speed: "fast" }), /only available for add/);
+	await add("ordinary");
+	assert.equal(started[2].config.speed, undefined);
+	await swarm.manage({ action: "add", name: "base", brief: "Check", speed: "standard" }, { launch });
+	assert.equal(started[3].config.speed, "standard");
+	settle("base");
+	await swarm.manage({ action: "model", name: "base", model: "local/two" }, { models: ["local/two"] });
+	await swarm.dispose();
+});
+
 test("only specifically authorized runs can access shared tasks through host-bound identity", async () => {
 	const { swarm, add, request, started, settle } = fixture();
 	await add("other");
-	await assert.rejects(request("other", "swarm", { action: "task_list" }), /No task IDs/);
-	const input = { action: "add" as const, name: "test", brief: "review", share_tasks: ["t1"] };
+	await assert.rejects(request("other", "swarm", { action: "task_list" }), /No tasks/);
+	const input = { action: "add" as const, name: "test", brief: "review", share_tasks: ["Run tests"] };
 	await assert.rejects(swarm.manage(input, { launch }), /pi-tasks/);
 	await swarm.manage(input, { launch: { ...launch, context: "quoted reference", shared: (...args) => args } });
 	assert.match(started[1].task, /quoted reference/);
-	assert.deepEqual(await request("test", "swarm", { action: "task_claim", name: "other", task_id: "t1" }),
-		["test", ["t1"], "claim", "t1"]);
+	assert.deepEqual(await request("test", "swarm", { action: "task_claim", name: "other", task: "Run tests" }),
+		["test", "claim", "Run tests"]);
 	settle("test");
 	await assert.rejects(request("test", "swarm", { action: "task_list" }), /active worker/);
 });
@@ -135,6 +152,20 @@ test("direct alerts and report delivery are coalesced, never parsed as new menti
 	assert.equal(notices.length, 2);
 	assert.equal(sent.length, 1);
 	assert.deepEqual(notices[1].targets, []);
+});
+
+test("board waits read each changed page once and ignore unrelated state notifications", async t => {
+	const { swarm } = fixture();
+	const read = t.mock.method(swarm.board, "read");
+	const waiting = swarm.wait({ since: 0 });
+	assert.equal(read.mock.callCount(), 1);
+	await swarm.manage({ action: "title", title: "Changed" });
+	assert.equal(read.mock.callCount(), 1);
+	await swarm.post(coordinator, { message: "first" });
+	await waiting;
+	assert.equal(read.mock.callCount(), 2);
+	await swarm.wait({ since: 0 });
+	assert.equal(read.mock.callCount(), 3);
 });
 
 test("wait observes any/all, board cursor and direct alerts without duplicate follow-ups", async () => {

@@ -1,0 +1,38 @@
+{
+  "name": "@nothankyouzzz/pi-workspace",
+  "version": "0.1.0",
+  "description": "Checked text files, batch edits and Git workspace fingerprints",
+  "type": "module",
+  "license": "SEE LICENSE IN LICENSE",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/nothankyouzzz/pi-extensions.git",
+    "directory": "packages/workspace"
+  },
+  "keywords": [
+    "pi-package",
+    "pi-extension"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": [
+    "dist",
+    "src"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "check": "tsc --noEmit -p tsconfig.check.json",
+    "test": "node --test test/*.test.ts"
+  },
+  "exports": {
+    "./extension": {
+      "types": "./dist/extension.d.ts",
+      "default": "./src/extension.ts"
+    },
+    ".": {
+      "types": "./dist/extension.d.ts",
+      "default": "./dist/extension.js"
+    }
+  }
+}

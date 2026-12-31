@@ -5,7 +5,7 @@ import type { KeybindingsManager, TUI } from "@earendil-works/pi-tui";
 import { isWorker } from "@nothankyouzzz/pi-contracts";
 import { offerSelection } from "@nothankyouzzz/pi-contracts/selection";
 import { askSideQuestion } from "@nothankyouzzz/pi-contracts/side";
-import { defineShortcuts, plainLine } from "@nothankyouzzz/pi-kit/extension";
+import { branchScope, canEditDraft, defineShortcuts, plainLine } from "@nothankyouzzz/pi-kit/extension";
 import { createSelectionPicker, type PickerComponent, type PickerControls } from "./picker.ts";
 import {
 	actionTitle, appendSelection, askPrompt, indexMessages, parseCommand, sanitize, selectionFromSource, selectionFromText,
@@ -31,11 +31,6 @@ function output(ctx: ExtensionContext, message: string, level: "info" | "warning
 	if (ctx.hasUI) ctx.ui.notify(message, level);
 	else if (ctx.mode === "print" && level === "info") process.stdout.write(message + "\n");
 	else process.stderr.write(message + "\n");
-}
-
-/** RPC getEditorText() returns "", so appending there would overwrite the client's draft. */
-function canEditDraft(ctx: ExtensionContext) {
-	return ctx.mode === "tui" && ctx.hasUI;
 }
 
 function joinDraft(draft: string, prompt: string) {
@@ -84,7 +79,7 @@ async function applySelectionAction(
 	}
 	const prompt = askPrompt(selection);
 	let handled = false;
-	if (ctx.mode === "tui" && ctx.hasUI) {
+	if (canEditDraft(ctx)) {
 		try {
 			handled = await (deps.ask ?? ((current, draft) => askSideQuestion(pi, current, draft)))(ctx as ExtensionCommandContext, prompt);
 		} catch {
@@ -128,14 +123,14 @@ async function chooseSelectionAction(
 export function createActions(pi: ExtensionAPI, deps: ActionsDeps = {}) {
 	if (isWorker()) return;
 	let active: PickerComponent | undefined;
-	let generation = 0;
 	let withdrawOffer: (() => void) | undefined;
-	const reset = () => {
-		generation++;
+	const branch = branchScope(pi, (_, reason) => {
 		const current = active;
 		active = undefined;
 		current?.close();
-	};
+		if (reason === "session") offer();
+		if (reason === "shutdown") { withdrawOffer?.(); withdrawOffer = undefined; }
+	});
 
 	async function openPicker<T>(
 		ctx: ExtensionContext,
@@ -186,10 +181,10 @@ export function createActions(pi: ExtensionAPI, deps: ActionsDeps = {}) {
 			output(ctx, "Actions picker requires interactive TUI mode. Use /actions quote|copy|ask <text> or /actions paste in other modes.", "warning");
 			return;
 		}
-		const opened = generation;
+		const opened = branch();
 		const selection = await pickSelection(ctx);
-		if (opened !== generation || !selection) return;
-		await chooseSelectionAction(pi, ctx, selection, deps, () => opened === generation);
+		if (opened.aborted || !selection) return;
+		await chooseSelectionAction(pi, ctx, selection, deps, () => !opened.aborted);
 	}
 
 	async function pickDirect(ctx: ExtensionContext, source: TextSelection) {
@@ -197,11 +192,11 @@ export function createActions(pi: ExtensionAPI, deps: ActionsDeps = {}) {
 			output(ctx, "Selection picker requires interactive TUI mode.", "warning");
 			return;
 		}
-		const opened = generation;
+		const opened = branch();
 		const picked = await openPicker<TextSelection>(ctx, (tui, theme, keys, done) =>
 			createSelectionPicker([], controls<TextSelection>(tui, theme, keys, done), source));
-		if (opened !== generation || !picked) return;
-		await chooseSelectionAction(pi, ctx, picked, deps, () => opened === generation);
+		if (opened.aborted || !picked) return;
+		await chooseSelectionAction(pi, ctx, picked, deps, () => !opened.aborted);
 	}
 
 	function offer() {
@@ -213,9 +208,6 @@ export function createActions(pi: ExtensionAPI, deps: ActionsDeps = {}) {
 		});
 	}
 	offer();
-	pi.on("session_start", () => { reset(); offer(); });
-	pi.on("session_tree", reset);
-	pi.on("session_shutdown", () => { withdrawOffer?.(); withdrawOffer = undefined; reset(); });
 
 	async function runCommand(args: string, ctx: ExtensionCommandContext) {
 		const parsed = parseCommand(args);
@@ -229,15 +221,15 @@ export function createActions(pi: ExtensionAPI, deps: ActionsDeps = {}) {
 				output(ctx, "/actions paste needs a dialog-capable mode.", "warning");
 				return;
 			}
-			const opened = generation;
+			const opened = branch();
 			const text = await ctx.ui.editor("Actions · Paste or type selected text", sanitize(parsed.prefill));
-			if (text === undefined || opened !== generation) return;
+			if (text === undefined || opened.aborted) return;
 			const selection = selectionFromText(text);
 			if (!selection) {
 				output(ctx, "No text selected.", "warning");
 				return;
 			}
-			await chooseSelectionAction(pi, ctx, selection, deps, () => opened === generation);
+			await chooseSelectionAction(pi, ctx, selection, deps, () => !opened.aborted);
 			return;
 		}
 		const { action } = parsed;
@@ -250,8 +242,8 @@ export function createActions(pi: ExtensionAPI, deps: ActionsDeps = {}) {
 			output(ctx, "No text selected.", "warning");
 			return;
 		}
-		const opened = generation;
-		await applySelectionAction(pi, ctx, selection, action, deps, () => opened === generation);
+		const opened = branch();
+		await applySelectionAction(pi, ctx, selection, action, deps, () => !opened.aborted);
 	}
 
 	const completions = [

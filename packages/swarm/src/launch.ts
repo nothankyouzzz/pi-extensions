@@ -1,5 +1,5 @@
-import { selectedContext, workerModel, workerWorkspace, readProfile, readers, writers } from "@nothankyouzzz/pi-workers/extension";
-import type { TaskAccess } from "@nothankyouzzz/pi-contracts/tasks";
+import { selectedContext, launchDefaults, readProfile, readers, writers } from "@nothankyouzzz/pi-workers/extension";
+import type { TaskGrant } from "@nothankyouzzz/pi-contracts/tasks";
 import { join } from "node:path";
 import { getAgentDir, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { coordinator, key } from "./board.ts";
@@ -14,7 +14,7 @@ export interface Launch {
 	fork?: string;
 	thinking?: string;
 	context?: string;
-	shared?: TaskAccess;
+	shared?: TaskGrant;
 }
 
 export function assignments(input: Management, nextName: () => string) {
@@ -60,12 +60,17 @@ const collaboration = new Set(["swarm", "read_board", "post_message"]);
 
 export async function launch(ctx: ExtensionContext, active: string[], input: Management, agentDir = getAgentDir()): Promise<Launch> {
 	if (!ctx.isProjectTrusted()) throw new Error("Trust this project before starting workers.");
+	if (input.session && (input.fork !== undefined || input.context_ids || input.workspace ||
+		(input.n ?? 1) !== 1 || (input.tasks?.length ?? 1) !== 1)) {
+		throw new Error("Use session for one worker without fork, context_ids or workspace.");
+	}
 	if (input.context_ids && input.fork) throw new Error("Choose context_ids or fork, not both.");
 	const context = input.context_ids ? selectedContext(ctx.sessionManager, input.context_ids) : undefined;
 	const fork = input.fork ? ctx.sessionManager.getSessionFile() : undefined;
 	if (input.fork && !fork) throw new Error("Forking needs a saved session.");
 	const agent = input.agent ? await template(join(agentDir, "agents"), input.agent) : undefined;
-	const { model, thinking } = workerModel(ctx, agentDir, input.model, agent?.model);
 	const tools = active.filter(t => collaboration.has(t) || (core.has(t) && (!agent?.tools || agent.tools.includes(t))));
-	return { cwd: ctx.cwd, workspace: input.workspace ?? workerWorkspace(agentDir), tools, model, thinking, fork, instructions: agent?.instructions, ...(context && { context }) };
+	if (input.session) return { cwd: ctx.cwd, tools, model: "pending", instructions: agent?.instructions };
+	const defaults = launchDefaults(ctx, agentDir, input.model, agent?.model, input.workspace);
+	return { cwd: ctx.cwd, ...defaults, tools, fork, instructions: agent?.instructions, ...(context && { context }) };
 }

@@ -19,7 +19,7 @@ const participant = {
 
 export const workerSchema = Type.Object({
 	action: StringEnum(["status", "channel", "task_list", "task_claim", "task_complete"]),
-	task_id: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
+	task: Type.Optional(Type.String({ minLength: 1, maxLength: 200, description: "Exact shared task name." })),
 	...participant,
 }, strict);
 
@@ -31,16 +31,25 @@ export const swarmSchema = Type.Object({
 	tasks: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 8000 }), {
 		minItems: 1, maxItems: batchSize, description: "One private assignment per shard; implies n",
 	})),
-	model: Type.Optional(Type.String({ minLength: 1, maxLength: 256, description: "For add, omit to use the user's worker default; override only on request. For model changes, specify a provider/model ID." })),
+	model: Type.Optional(Type.String({ minLength: 1, maxLength: 256, description: "For add, omit for the saved model with session, otherwise the worker default; override only on request. For model changes, specify a provider/model ID." })),
+	speed: Type.Optional(Type.Enum(["standard", "fast", "ultrafast"] as const, {
+		type: "string", description: "Only on add. Request acceleration only when explicitly asked; may cost more. Omit for standard. Unsupported tiers fail before the first prompt.",
+	})),
 	agent: Type.Optional(id),
 	workspace: Type.Optional(StringEnum(["inherit", "share", "branch"])),
-	share_tasks: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 64 }), {
-		minItems: 1, maxItems: 40, uniqueItems: true, description: "Opt in to shared pi-tasks IDs. Workers may list these titles, claim a pending item and complete their own.",
+	share_tasks: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 200 }), {
+		minItems: 1, maxItems: 40, uniqueItems: true, description: "Opt in to shared pi-tasks names. Workers may list these tasks, claim a pending item and complete their own.",
 	})),
 	context_ids: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 128 }), {
 		minItems: 1, maxItems: 8, uniqueItems: true, description: "Selected active-branch user/assistant entry IDs for add. Never combine with fork.",
 	})),
 	fork: Type.Optional(Type.Boolean({ description: "Copy coordinator session context on first start (default false)" })),
+	session: Type.Optional(Type.String({ maxLength: 4096, pattern: "^(?=.*\\S)[^\\x00-\\x1f\\x7f]+$",
+		description: "Only on explicit request for add: fork a saved Pi session by .jsonl path or unique ID prefix. Requires confirmation. Uses its cwd and, unless overridden, its model and effort with Swarm tools and public reports. Original stays unchanged. One worker only; omit fork, context_ids and workspace.",
+	})),
+	thinking: Type.Optional(Type.Enum(["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const, {
+		type: "string", description: "Only on add with session: override its recorded thinking level when explicitly requested. Must be supported by the selected model and scope.",
+	})),
 	title: Type.Optional(Type.String({ maxLength: 100 })),
 	all: Type.Optional(Type.Boolean()),
 	channels: Type.Optional(Type.Array(id, { maxItems: 16 })),

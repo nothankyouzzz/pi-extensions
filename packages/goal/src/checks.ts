@@ -1,36 +1,41 @@
 import type { ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { CheckRunner } from "@nothankyouzzz/pi-contracts/checks";
 import { plainLine } from "@nothankyouzzz/pi-kit/extension";
-import { workspace, type Stamp } from "./workspace.ts";
+import { evaluateChecks, needsReview, workspace, type CheckRun, type Stamp, type Verdict } from "@nothankyouzzz/pi-workspace/extension";
 
-export type Verdict = "starting" | "running" | "passed" | "failed" | "stopped" | "timed_out" | "stale" | "unavailable";
-
-interface RecordOfRun {
-	id?: string;
-	command: string;
-	cwd: string;
-	stamp?: Stamp;
-	exit?: number | null;
-	verdict: Verdict;
-}
-
+type RecordOfRun = Readonly<{ id?: string; command: string; cwd: string; run: CheckRun }>;
 const maxChecks = 8;
 const label = (v: Verdict) => v === "stale" ? "earlier workspace · rerun required" : v;
 
-/** One instance per goal. Re-running a command supersedes only that
- * command. A different passing command cannot hide an earlier failure. */
+function review(records: Iterable<RecordOfRun>, approving: boolean, current?: Stamp) {
+	const evaluation = evaluateChecks(records, current);
+	const pending = approving || evaluation.rows.some(row => row.verdict === "running" || row.verdict === "starting");
+	return { rows: evaluation.rows, pending, passed: !pending && evaluation.passed };
+}
+export type GoalReview = ReturnType<typeof review>;
+
+export function describeChecks({ rows, passed, pending }: GoalReview) {
+	if (!rows.length && !pending) return "";
+	const lines = [passed ? "All approved checks passed for this workspace." : "Checks not verified."];
+	for (const row of rows) {
+		const exit = row.exitCode === undefined ? "" : ` · exit ${row.exitCode ?? "none"}`;
+		const stamp = row.run.state === "finished" ? row.run.before : undefined;
+		const ref = stamp ? stamp.revision.slice(0, 10) + "/" + stamp.digest.slice(0, 12) : "not captured";
+		lines.push(`${row.id ?? "—"} · ${label(row.verdict)}${exit} · ${ref}`,
+			"  " + plainLine(row.cwd) + " · " + plainLine(row.command));
+	}
+	return lines.join("\n");
+}
+
+/** Approval and replacement are Goal policy. The workspace engine owns verdicts. */
 export class GoalChecks {
 	private runs = new Map<string, RecordOfRun>();
 	private lifetime = new AbortController();
 	private approving = false;
+	private revision = 0;
 
 	get active() { return this.runs.size > 0 || this.approving; }
-	get passed() {
-		return this.runs.size > 0 && !this.approving && [...this.runs.values()].every(r => r.verdict === "passed");
-	}
-	get pending() {
-		return this.approving || [...this.runs.values()].some(r => r.verdict === "running");
-	}
+	get pending() { return this.approving || [...this.runs.values()].some(r => r.run.state === "running"); }
 
 	clear() {
 		this.lifetime.abort();
@@ -38,80 +43,61 @@ export class GoalChecks {
 	}
 
 	async start(ctx: ExtensionCommandContext, command: string, runner: CheckRunner,
-		update: (id: string, verdict: Verdict) => void, onStart?: () => void) {
+		update: (view: GoalReview) => void, onStart: () => void) {
 		if (this.pending) throw new Error("Wait for the active check to finish or stop it in /jobs.");
 		if (this.runs.size >= maxChecks && !this.runs.has(command)) throw new Error("A goal can have at most 8 distinct checks.");
 		const { signal } = this.lifetime;
-		const record: RecordOfRun = { command, cwd: ctx.cwd, verdict: "starting" };
+		const cwd = ctx.cwd;
+		let before: Stamp | undefined;
+		let approved = false;
 		this.approving = true;
+		this.revision++;
 		try {
-			const run = await runner(ctx, command, async () => {
+			const job = await runner(ctx, command, async () => {
 				signal.throwIfAborted();
-				onStart?.();
-				this.runs.set(command, record);
-				record.stamp = await workspace(record.cwd, signal);
+				onStart();
+				approved = true;
+				this.runs.set(command, { command, cwd, run: { state: "starting" } });
+				// Unlike standalone checks, no command starts without a baseline.
+				before = await workspace(cwd, signal);
 				signal.throwIfAborted();
 			});
-			if (!run || signal.aborted) return;
-			record.id = run.id;
-			record.verdict = "running";
-			update(run.id, record.verdict);
-			void run.finished.catch(() => undefined).then(async result => {
+			if (!job || !approved || signal.aborted) return;
+			const { id } = job;
+			this.runs.set(command, { id, command, cwd, run: { state: "running" } });
+			update(review(this.runs.values(), true, before));
+			void job.finished.catch(() => undefined).then(async exit => {
 				if (signal.aborted) return;
-				record.exit = result?.exitCode;
-				let verdict: Verdict = "unavailable";
-				if (result?.status === "done" && result.exitCode === 0) {
-					const current = await this.capture(ctx);
-					if (signal.aborted) return;
-					this.invalidateOlder(ctx.cwd, current);
-					verdict = !current || !record.stamp ? "unavailable" :
-						record.stamp.digest === current.digest ? "passed" : "stale";
-				} else if (result) verdict = result.status === "done" ? "failed" : result.status;
+				const after = await this.capture(ctx);
 				if (signal.aborted) return;
-				record.verdict = verdict;
-				update(run.id, verdict);
+				this.revision++;
+				this.runs.set(command, { id, command, cwd, run: exit
+					? { state: "finished", before, after, exit }
+					: { state: "unavailable" } });
+				update(review(this.runs.values(), false, after));
 			});
 		} finally {
+			this.revision++;
 			this.approving = false;
-			if (record.verdict === "starting" && this.runs.get(command) === record) {
-				record.verdict = "unavailable";
-				update("not started", record.verdict);
+			if (!signal.aborted && approved && this.runs.get(command)?.run.state === "starting") {
+				this.runs.set(command, { command, cwd, run: { state: "unavailable" } });
+				update(review(this.runs.values(), false, before));
 			}
 		}
 	}
 
 	private async capture(ctx: ExtensionContext) {
-		try {
-			if (ctx.isProjectTrusted()) return await workspace(ctx.cwd, this.lifetime.signal);
-		} catch { /* Missing input is never evidence of success. */ }
-		return undefined;
+		if (!ctx.isProjectTrusted()) return;
+		const cwd = ctx.cwd;
+		const stamp = await workspace(cwd, this.lifetime.signal).catch(() => undefined);
+		return ctx.cwd === cwd && ctx.isProjectTrusted() ? stamp : undefined;
 	}
 
-	async refresh(ctx: ExtensionContext) {
-		if (![...this.runs.values()].some(r => r.verdict === "passed")) return;
-		return this.invalidateOlder(ctx.cwd, await this.capture(ctx));
-	}
-
-	private invalidateOlder(cwd: string, current?: Stamp) {
-		let changed: { id: string; verdict: Verdict } | undefined;
-		for (const run of this.runs.values()) {
-			if (run.verdict !== "passed") continue;
-			if (!current) run.verdict = "unavailable";
-			else if (run.cwd !== cwd || run.stamp?.digest !== current.digest) run.verdict = "stale";
-			if (run.verdict !== "passed" && run.id) changed = { id: run.id, verdict: run.verdict };
-		}
-		return changed;
-	}
-
-	describe() {
-		if (!this.active) return "";
-		const lines = [this.passed ? "All approved checks passed for this workspace." : "Checks not verified."];
-		for (const run of this.runs.values()) {
-			const exit = run.exit === undefined ? "" : ` · exit ${run.exit ?? "none"}`;
-			const ref = run.stamp ? run.stamp.revision.slice(0, 10) + "/" + run.stamp.digest.slice(0, 12) : "not captured";
-			lines.push(`${run.id ?? "—"} · ${label(run.verdict)}${exit} · ${ref}`,
-				"  " + plainLine(run.cwd) + " · " + plainLine(run.command));
-		}
-		return lines.join("\n");
+	async inspect(ctx: ExtensionContext) {
+		const revision = this.revision;
+		const current = [...this.runs.values()].some(r => needsReview(r.run)) ? await this.capture(ctx) : undefined;
+		// Do not publish or accept a stale review after replacement or shutdown.
+		if (revision !== this.revision || this.lifetime.signal.aborted) return;
+		return review(this.runs.values(), this.approving, current);
 	}
 }

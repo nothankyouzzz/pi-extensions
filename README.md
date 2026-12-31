@@ -11,7 +11,7 @@ Install just the [Pi](https://pi.dev) extensions you need. Start with [a local c
 | Package | What you get |
 | --- | --- |
 | [pi-history](packages/history) | Quote branch messages with `/history`, search saved sessions with `/recall`, catch up with `/recap`, or organize `/sessions`. |
-| [pi-context](packages/context) | Inspect space with `/context`, review a branch handoff with `/checkpoint`, and request confirmed idle compaction. |
+| [pi-context](packages/context) | Inspect token usage with `/context` and confirm a one-time compaction request with optional focus. |
 | [pi-memory](packages/memory) | Review project or global notes in `/memory`. Insert only the notes you choose. |
 | [pi-session-cwd](packages/session-cwd) | Move or fork the full conversation into another working directory with `/cd`. |
 | [pi-drafts](packages/drafts) | Stash text with Alt+S and inspect or restore it in `/drafts`. |
@@ -29,13 +29,16 @@ Install just the [Pi](https://pi.dev) extensions you need. Start with [a local c
 | [pi-tasks](packages/tasks) | Track dependencies, owners and worker claims. Finished batches move to `/tasks archived`. |
 | [pi-subagent](packages/subagent) | Delegate to warm conversations, send follow-ups and inspect the tree with `/subagents`. |
 | [pi-swarm](packages/swarm) | Get short worker updates and fetch the retained report by board ID. Inspect the team in `/swarm`. |
-| [pi-jobs](packages/jobs) | Confirm, monitor and stop bounded local background commands with `/jobs`, or schedule a finite batch with `/loop`. |
+| [pi-checks](packages/checks) | Run named verification batches with `verify` and inspect their freshness with `/checks`. |
+| [pi-artifacts](packages/artifacts) | Page or search bounded job, Bash and Git patch output kept in memory. |
+| [pi-jobs](packages/jobs) | Start, monitor and stop bounded local background commands with `/jobs`, or schedule a finite batch with `/loop`. |
 | [pi-activity](packages/activity) | Monitor work in one live `/activity` panel, inspect an item or notice when it needs attention. |
 
 ### Review changes and control tools
 
 | Package | What you get |
 | --- | --- |
+| [pi-workspace-tools](packages/workspace-tools) | Read and edit groups of versioned text files with preflight and optional previews. |
 | [pi-diff](packages/diff) | Inspect Git changes with `/diff` and ask about a selected patch. |
 | [pi-rewind](packages/rewind) | Opt into in-memory checkpoints and restore individual text edits with confirmation. |
 | [pi-permissions](packages/permissions) | Apply scoped tool filters with `/permissions`. These rules are not OS isolation. |
@@ -58,6 +61,7 @@ Libraries for extension authors (not Pi plugins):
 
 - [pi-contracts](packages/contracts) defines how independent extensions exchange provider capabilities and footer slots.
 - [pi-kit](packages/kit) supplies display helpers, scrollable reports, formatting and session usage calculations.
+- [pi-workspace](packages/workspace) supplies checked text files, batch edits and verification fingerprints.
 - [pi-workers](packages/workers) manages local Pi CLI processes, message routing and Git worktrees. Both delegation plugins use it; neither imports the other.
 
 ## Try an extension
@@ -77,6 +81,8 @@ Each package link above points to its directory. For example, [pi-ask-question](
 
 For persistent installation, use `pi install ./packages/<directory>` (for example `pi install ./packages/session-cwd`), then run `/reload` in an existing session. Pi loads local packages from this checkout. Keep it in place while they are installed. Don't load two extensions that replace the same provider, editor or footer.
 
+**Script tools:** With Codemode active, secondary tools stay selected but their direct declarations are hidden. Use `await api("workers", "workspace", "artifacts")` or look up a tool by its original name. Without Codemode the same tools are available directly. This presentation change never grants access to a deselected tool. See [the harness guide](HARNESS.md).
+
 **Preferences:** `/prefs context`, `/prefs workers`, `/prefs notifications`, `/prefs ui` and `/prefs shortcuts` list settings provided by installed packages. Type to filter, Enter to edit, Ctrl+R to restore one default. Temporary tool grants and one-shot approvals are not profile defaults.
 
 **Shortcuts:** Open `/prefs shortcuts` to search by key or action, rebind extension shortcuts and check conflicts. Pi’s `/hotkeys` remains available. In a BTW window, **Alt+M** hides the conversation and draft; `/btw` resumes them. Esc discards an idle chat.
@@ -92,9 +98,9 @@ For persistent installation, use `pi install ./packages/<directory>` (for exampl
 ## Workflows
 
 - **Recall without retyping:** `/history <phrase>` searches the active branch. Use Alt+I for a quote or Alt+A to prefill a question in BTW. The model can use `context_search`, `context_read` and `context_stats`. Only explicitly selected `context_ids` go to a new worker when using selective handoff instead of a fork.
-- **Coordinate a checklist:** `/tasks add Test reload` creates a pending task; the same checklist is available to the model. `share_tasks` on a Swarm launch grants access only to the named IDs. `/activity` shows their progress alongside workers, jobs and the current run.
-- **Review a change:** `/diff` reads the Git working tree. Press `?` on a patch to draft a side question. To track individual edits, run `/rewind on` **before** editing, then `/diff last` or `/diff session`. Bash changes are not checkpoints.
-- **Keep a handoff:** `context_usage` reports the window and the earlier auto-compaction threshold. On large runs the model can save a brief `context_checkpoint`. Review it with `/checkpoint`; `/checkpoint clear` retires it, not previous entries. A model request for early compaction requires confirmation. `/context auto on` separately authorizes one early attempt at critical usage. Use `/prefs context` for a session or persistent policy. Neither changes Pi's built-in settings.
+- **Coordinate a checklist:** `/tasks add Test reload` creates a pending task; the model edits a batch with `task_write` and sees its current plan with `task_list`. `share_tasks` on a Swarm launch grants access only to the selected tasks by name. `/activity` shows their progress alongside workers, jobs and the current run.
+- **Review a change:** `/diff` reads the Git working tree. Press `?` on a patch to draft a side question. To track individual edits, run `/rewind on` **before** editing, then `/diff last`, `/diff request` or `/diff session`. Bash changes are not checkpoints.
+- **Compact on request:** `context_compact` asks for confirmation and waits for idle. Omit `focus` to keep native Codex compaction available. A focus requests a text summary like `/compact <message>`. Pi's own automatic compaction is unchanged.
 - **Follow a source:** select a visible message in `/context heaviest` and press Enter. Press **s** in that preview or an open `/diff` patch for line actions when pi-actions is installed.
 - **Recall without extra model calls:** `/recall <text>` checks this project's saved sessions. `--all` requires confirmation. Agent search requires `--history-search-agent` or confirmation in `/prefs history`. Enable resume hints with `--recap-on-return` or private Windows/WSL alerts with `/activity desktop on` (`--activity-desktop` for one launch).
 - **Run a bounded check:** `/loop every 30s 3 pnpm test` asks before scheduling at most three local jobs. `/loop cancel` prevents new runs, not an already running job. No model is scheduled. Commands may still incur external costs.
@@ -117,8 +123,8 @@ For persistent installation, use `pi install ./packages/<directory>` (for exampl
 - `/btw` sends the question, a snapshot of the active conversation and side follow-ups to the selected model. Use `/btw --fresh` to omit the parent conversation. Replies stay out of the parent history unless you insert and submit them yourself.
 - Context inspection runs locally. Submitted questionnaire answers become tool results in the conversation, so don't include secrets.
 - Delegation starts local Pi processes. Their prompts, selected history when forking, messages, tools and replies can go to the selected providers. A swarm board is public to its participants, **not** a private message service. Worker sessions can remain on disk. Check any retained worktree before deleting it.
-- The history tools can return visible user/assistant text from this branch, including before compaction. Tool results, selected excerpts, task data and requested patches or logs can enter model context and normal session storage. The human-only session browser previews other sessions on request. Draft stashes and checkpoint contents are not saved to the session; an explicit file restore or export writes a private temporary copy.
-- Background commands require a trusted project and interactive approval. They run with your account's permissions, including its network access. Ordinary job completion never makes a model request. An explicitly confirmed `/jobs watch --wake` can trigger one model run when idle; the notice excludes commands and logs, but normal conversation context still applies. Reloading, leaving the branch or quitting stops running jobs and clears in-memory state, including hidden side chats and stashed drafts.
+- The history tools can return visible user/assistant text from this branch, including before compaction. Tool results, selected excerpts, task data and requested patches or logs can enter model context and normal session storage. The human-only session browser previews other sessions on request. Draft stashes and the Rewind book are not saved as session entries. Explicit patch requests can put excerpts into model context and session history; an explicit file restore or export writes a private temporary copy.
+- Background starts and stops require a trusted project and interactive TUI. Agent calls use normal tool permissions without an extra Jobs prompt. Use `shell.execute` for both `bash` and `job_start`; `job_stop` remains separate. They run with your account's permissions, including its network access. Agent jobs return bounded output during work or on the next prompt; completion does not wake an idle session. An explicitly confirmed `/jobs watch --wake` can trigger one model run when idle; the notice excludes commands and logs, but normal conversation context still applies. Reloading, leaving the branch or quitting stops running jobs and clears in-memory state, including hidden side chats and stashed drafts.
 - Memory notes and proposals stay in the local agent directory until deleted. The optional `memory_propose` tool queues a suggestion for review, not automatic recall. A note you insert and submit becomes ordinary prompt text.
 - Permissions filter tool calls, not arbitrary processes. Project rules live in `.pi/permissions.json` in a trusted project; do not put secrets in explanations.
 - Desktop alerts are opt-in. The [Activity extension](packages/activity#windows--wsl-desktop-notifications) registers a per-user Windows identity and icon, and uses fixed messages rather than command or chat contents. Doctor reports registration metadata; agent-requested diagnostics become tool results.

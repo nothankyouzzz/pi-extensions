@@ -112,6 +112,7 @@ export function conversation(source: Source, screen: Screen) {
 	const { tui, keys, theme } = screen;
 	let expanded = screen.expanded;
 	let cached = new WeakMap<TranscriptItem, Component>();
+	const rendered = new WeakMap<Component, { width: number; rows: readonly string[] }>();
 	let stream: AssistantMessageComponent | undefined;
 	let last = "";
 	const expandKey = keyText("app.tools.expand");
@@ -260,19 +261,27 @@ export function conversation(source: Source, screen: Screen) {
 	}
 
 	function transcript(view: Conversation, width: number) {
-		const lines: string[] = [];
+		const blocks: (readonly string[])[] = [];
+		let length = 0;
+		const append = (rows: readonly string[]) => { blocks.push(rows); length += rows.length; };
 		tools = [];
 		const log = view.transcript;
-		if (log?.dropped) lines.push(theme.fg("dim", " Earlier activity omitted"));
+		if (log?.dropped) append([theme.fg("dim", " Earlier activity omitted")]);
 		for (const item of log?.entries ?? []) {
 			let child = cached.get(item);
 			if (!child) {
 				child = component(item, tui, view.cwd ?? "", expanded);
 				cached.set(item, child);
 			}
-			const rendered = child.render(width);
-			if (child instanceof ToolExecutionComponent) tools.push({ row: lines.length, height: rendered.length, tool: child });
-			lines.push(...rendered);
+			// Transcript updates replace individual items. Reuse unchanged rows,
+			// invalidating on width/theme/expansion changes and local tool clicks.
+			let block = rendered.get(child);
+			if (block?.width !== width) {
+				block = { width, rows: child.render(width) };
+				rendered.set(child, block);
+			}
+			if (child instanceof ToolExecutionComponent) tools.push({ row: length, height: block.rows.length, tool: child });
+			append(block.rows);
 		}
 		if (view.text && (log?.streaming || !log?.entries.length)) {
 			if (!stream || last !== view.text) {
@@ -280,13 +289,22 @@ export function conversation(source: Source, screen: Screen) {
 				stream.updateContent(assistant(answerText(view.text)), log?.streaming);
 				last = view.text;
 			}
-			lines.push(...stream.render(width));
+			append(stream.render(width));
 		} else {
 			last = "";
 			stream = undefined;
 		}
-		if (view.error) lines.push("", theme.fg("error", " " + label(view.error)));
-		return lines;
+		if (view.error) append(["", theme.fg("error", " " + label(view.error))]);
+		return { length, slice(from: number, to: number) {
+			const visible: string[] = [];
+			let row = 0;
+			for (const block of blocks) {
+				if (row >= to) break;
+				if (row + block.length > from) visible.push(...block.slice(Math.max(0, from - row), to - row));
+				row += block.length;
+			}
+			return visible;
+		} };
 	}
 
 	return {
@@ -309,7 +327,10 @@ export function conversation(source: Source, screen: Screen) {
 			if (event.type !== "click" || event.y < 1 || event.y > page) return;
 			const y = top + event.y - 1;
 			const hit = tools.find(t => y >= t.row && y < t.row + t.height);
-			if (hit) return hit.tool.handleMouse({ ...event, y: y - hit.row, height: hit.height });
+			if (hit) {
+				rendered.delete(hit.tool);
+				return hit.tool.handleMouse({ ...event, y: y - hit.row, height: hit.height });
+			}
 		},
 		render(width: number) {
 			const height = Math.max(1, tui.terminal.rows);

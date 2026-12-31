@@ -1,9 +1,10 @@
+import type { ArtifactRef, ArtifactSink, JobWatchEvent } from "@nothankyouzzz/pi-contracts";
 import { spawn, type ChildProcess } from "node:child_process";
 import { statSync } from "node:fs";
-import { OutputBuffer, type OutputLimits, type OutputSnapshot } from "./output.ts";
+import { OutputBuffer, type OutputLimits } from "./output.ts";
 
 export type JobStatus = "running" | "done" | "failed" | "stopped" | "timed_out";
-export type StopReason = "user" | "timeout" | "session" | "tree" | "shutdown";
+export type StopReason = "user" | "tool" | "timeout" | "session" | "tree" | "shutdown";
 export type JobEventKind = "started" | "settled" | "removed";
 
 export interface JobSummary {
@@ -21,10 +22,12 @@ export interface JobSummary {
 	stopReason?: StopReason;
 	outputLines: number;
 	outputTruncated: boolean;
+	artifact?: ArtifactRef;
+	artifactState?: "expired" | "unavailable";
 }
 
 export type Trigger = "exit" | "failure" | { match: string };
-export type WatchEvent = "matched" | "done" | "failed" | "timed_out";
+export type WatchEvent = JobWatchEvent;
 interface Watch {
 	trigger: Trigger;
 	deliver(event: WatchEvent): unknown;
@@ -44,6 +47,44 @@ export interface JobRead {
 	lines: string[];
 	omittedLines: number;
 	truncated: boolean;
+}
+
+export type JobCompletion = Readonly<Omit<JobRead, "job" | "lines">> & {
+	readonly job: Readonly<JobSummary>;
+	readonly lines: readonly string[];
+};
+
+type TailLimits = { maxLines?: number; maxBytes?: number };
+
+/** Applies equally to a live log or the detached tail of a completed call. */
+export function tail(read: JobCompletion, { maxLines, maxBytes }: TailLimits): JobRead {
+	let start = Math.max(0, read.lines.length - (maxLines ?? read.lines.length));
+	const lines = read.lines;
+	let bytes = 0;
+	if (maxBytes !== undefined) {
+		for (let i = lines.length - 1; i >= start; i--) {
+			bytes += Buffer.byteLength(lines[i]) + (i < lines.length - 1 ? 1 : 0);
+			if (bytes > maxBytes) { start = i + 1; break; }
+		}
+	}
+	const kept = lines.slice(start);
+	// A single long line can itself exceed a share of the wait-all budget.
+	if (start === lines.length && lines.length && maxLines !== 0 && maxBytes !== undefined && maxBytes > 0) {
+		const last = Buffer.from(lines.at(-1)!);
+		let from = Math.max(0, last.length - maxBytes);
+		while ((last[from] & 0xc0) === 0x80) from++;
+		kept.push(last.toString("utf8", from));
+		start--;
+	}
+	return { job: read.job, lines: kept, omittedLines: read.omittedLines + start,
+		truncated: read.truncated || start > 0 || (maxBytes !== undefined && bytes > maxBytes) };
+}
+
+interface LaunchOptions {
+	expectedGeneration?: number;
+	timeoutMs?: number;
+	capture?: (id: string) => ArtifactSink | undefined;
+	onComplete?: (result: JobCompletion) => void;
 }
 
 export interface ManagerOptions {
@@ -102,6 +143,8 @@ interface Job {
 	exited: boolean;
 	detached?: boolean;
 	watch?: Watch;
+	capture?: ArtifactSink;
+	onComplete?: LaunchOptions["onComplete"];
 }
 
 function signalGroup(pid: number | undefined, child: ChildProcess | undefined, signal: NodeJS.Signals): void {
@@ -168,7 +211,13 @@ export class JobManager {
 		}
 	}
 
-	start(command: string, cwd: string, expectedGeneration?: number): JobSummary {
+	start(command: string, cwd: string, expectedGeneration?: number, timeoutMs = this.options.maxRuntimeMs,
+		capture?: (id: string) => ArtifactSink | undefined): JobSummary {
+		return this.launch(command, cwd, { expectedGeneration, timeoutMs, capture });
+	}
+
+	launch(command: string, cwd: string, options: LaunchOptions): JobSummary {
+		const { expectedGeneration, capture, timeoutMs = this.options.maxRuntimeMs, onComplete } = options;
 		const commandIssue = commandProblem(command);
 		if (commandIssue) throw new Error(commandIssue);
 		const cwdIssue = cwdProblem(cwd);
@@ -205,13 +254,16 @@ export class JobManager {
 				exitCode: null, signal: null,
 			},
 			child, buffer: new OutputBuffer(this.options.output),
-			done, resolveDone, settled: false, exited: false,
+			done, resolveDone, onComplete, settled: false, exited: false,
 		};
+		// Retention is optional. A failed sink never stops the child or pipe draining.
+		try { job.capture = capture?.(id); } catch { /* use the tail only */ }
 		this.jobs.set(id, job);
 		this.touch();
 
 		const stream = (chunk: string) => {
 			if (job.detached || job.settled) return;
+			try { job.capture?.append(chunk); } catch { job.capture = undefined; }
 			const watch = job.watch;
 			const match = watch?.trigger;
 			// Observe sanitized output before the bounded log can evict a line.
@@ -252,7 +304,7 @@ export class JobManager {
 			this.finalize(job);
 		});
 
-		job.runtimeTimer = setTimeout(() => this.requestStop(job, "timeout"), this.options.maxRuntimeMs);
+		job.runtimeTimer = setTimeout(() => this.requestStop(job, "timeout"), Math.min(timeoutMs, this.options.maxRuntimeMs));
 		job.runtimeTimer.unref?.();
 
 		const summary = this.summary(job);
@@ -279,33 +331,9 @@ export class JobManager {
 		return count;
 	}
 
-	read(id: string, options: { maxLines?: number; maxBytes?: number } = {}): JobRead | undefined {
+	read(id: string, options: TailLimits = {}): JobRead | undefined {
 		const job = this.jobs.get(id);
-		if (!job) return undefined;
-		const snapshot: OutputSnapshot = job.buffer.snapshot();
-		let lines = snapshot.lines;
-		let omitted = snapshot.omittedLines;
-		if (options.maxLines !== undefined && lines.length > options.maxLines) {
-			const extra = lines.length - Math.max(0, options.maxLines);
-			lines = lines.slice(extra);
-			omitted += extra;
-		}
-		if (options.maxBytes !== undefined) {
-			let bytes = lines.reduce((sum, line) => sum + Buffer.byteLength(line, "utf8") + 1, 0);
-			let clipped = 0;
-			while (lines.length > 1 && bytes > options.maxBytes) {
-				const removed = lines.shift()!;
-				bytes -= Buffer.byteLength(removed, "utf8") + 1;
-				clipped++;
-			}
-			omitted += clipped;
-		}
-		return {
-			job: this.summary(job),
-			lines,
-			omittedLines: omitted,
-			truncated: snapshot.truncated || omitted > snapshot.omittedLines,
-		};
+		return job && tail({ job: this.summary(job), ...job.buffer.snapshot() }, options);
 	}
 
 	/** A detached UI or failing listener must not interrupt pipe draining or cleanup. */
@@ -342,7 +370,7 @@ export class JobManager {
 	stop(id: string, reason: StopReason = "user"): Promise<void> {
 		const job = this.jobs.get(id);
 		if (!job) return Promise.resolve();
-		if (!job.settled) this.requestStop(job, reason, reason !== "user" && reason !== "timeout");
+		if (!job.settled) this.requestStop(job, reason, reason === "session" || reason === "tree" || reason === "shutdown");
 		return job.done;
 	}
 
@@ -356,8 +384,8 @@ export class JobManager {
 		return { status, exitCode };
 	}
 
-	/** Resolve false when the timeout elapses or the signal aborts. Never rejects. */
-	async waitForSettle(id: string, waitMs: number, signal?: AbortSignal): Promise<boolean> {
+	/** Without a deadline, wait on process completion or cancellation only. */
+	async waitForSettle(id: string, waitMs?: number, signal?: AbortSignal): Promise<boolean> {
 		const job = this.jobs.get(id);
 		if (!job) return false;
 		if (job.settled) return true;
@@ -372,8 +400,8 @@ export class JobManager {
 				resolve(value);
 			};
 			const onAbort = () => finish(false);
-			const timer = setTimeout(() => finish(false), Math.max(0, waitMs));
-			timer.unref?.();
+			const timer = waitMs === undefined ? undefined : setTimeout(() => finish(false), Math.max(0, waitMs));
+			timer?.unref?.();
 			signal?.addEventListener("abort", onAbort, { once: true });
 			job.done.then(() => finish(true));
 		});
@@ -390,6 +418,9 @@ export class JobManager {
 				// Detach before killing so late output, close and force timers cannot
 				// touch a later branch's revision or emit events into its activity.
 				job.detached = true;
+				job.onComplete = undefined;
+				try { job.capture?.discard(); } catch { /* still reap the process */ }
+				job.capture = undefined;
 				this.requestStop(job, reason, true);
 			}
 			this.options.onEvent?.({ id: job.summary.id, kind: "removed", job: this.summary(job), reason });
@@ -452,9 +483,25 @@ export class JobManager {
 		else if (job.summary.exitCode === 0 && !job.summary.signal) job.summary.status = "done";
 		else job.summary.status = "failed";
 		job.child = undefined;
+		try {
+			const ref = job.capture?.finish();
+			if (ref) job.summary.artifact = ref;
+		} catch { /* the local log remains available */ }
+		job.capture = undefined;
 		job.resolveDone();
 		if (!job.detached) {
 			this.touch();
+			// Publish a detached, bounded receipt before any listener can evict
+			// this entry. App-level callbacks are never attached to manual jobs.
+			const complete = job.onComplete;
+			job.onComplete = undefined;
+			if (complete) {
+				const receipt = tail({ job: this.summary(job), ...job.buffer.snapshot() }, {
+					maxLines: job.summary.status === "done" ? 5 : 20, maxBytes: 3000,
+				});
+				try { complete(receipt); }
+				catch { /* a failed observer must not prevent exit notification */ }
+			}
 			const watch = job.watch;
 			job.watch = undefined;
 			const status = job.summary.status;

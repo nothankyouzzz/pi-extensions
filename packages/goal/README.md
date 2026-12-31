@@ -2,6 +2,8 @@
 
 Track one user goal in memory, require evidence before completion, and optionally allow a strictly bounded auto-follow-up. Goal makes no side model requests and never runs a check without explicit approval.
 
+Standalone [Checks](../checks) use the same fingerprint rules but do not grant approval or count as evidence for this goal.
+
 ## Commands
 
 - `/goal <condition>` — set a manual goal. The next prompt receives silent system-prompt guidance; no turn starts on its own.
@@ -20,7 +22,7 @@ Track one user goal in memory, require evidence before completion, and optionall
 
 Checks require a trusted project in an interactive Pi session and a Git checkout with a commit. After you confirm, Jobs runs the exact command in the session directory. The goal retains its ID, command, directory, exit status, revision and a local fingerprint. Open `/jobs <id>` to inspect logs or stop the command. No check result wakes the model by itself.
 
-An exit code of zero is not enough. The fingerprint must still match at completion, at `/goal status`, and when accepting a `done` report. The Activity panel distinguishes a finished job from an earlier workspace that needs rechecking. A stale, unavailable, failed, stopped, pending or timed-out check blocks completion. Repeat the same command to replace its result. A different passing command cannot erase a failed one. Up to eight distinct checks can be required; run them one at a time. Only an approved check start disables automatic follow-ups for this goal; declining or cancelling its confirmation leaves the goal and auto state unchanged.
+An exit code of zero is not enough. The fingerprint must still match at completion, at `/goal status`, and when accepting a `done` report. The Activity panel distinguishes a finished job from an earlier workspace that needs rechecking. A stale, unavailable, failed, stopped, pending or timed-out check blocks completion. Only a pending approval or running check blocks idle compaction. Status reads project the original evidence onto the current fingerprint: a temporary mismatch does not erase the approved result or an earlier done report. If the command itself changed the inputs, the check stays stale. Repeat the same command to replace its result. A different passing command cannot erase a failed one. Up to eight distinct checks can be required; run them one at a time. Only an approved check start disables automatic follow-ups for this goal; declining or cancelling its confirmation leaves the goal and auto state unchanged.
 
 The fingerprint covers HEAD, index entries, and the names, metadata and contents of tracked and non-ignored untracked files **under the working directory**. It is not a continuous filesystem monitor or a sandbox. Ignored build output, outside directories, environment and external services are not covered. Regular files only; checks fail closed on unsupported inputs or excessive scope (10,000 files, 64 MiB total, bounded Git output). Keep secrets out of commands.
 

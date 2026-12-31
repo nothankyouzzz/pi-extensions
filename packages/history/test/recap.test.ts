@@ -21,6 +21,23 @@ test("recap isolates the latest question, counts tool results but never includes
 	assert.doesNotMatch(JSON.stringify(data), /private|old/);
 });
 
+test("recap counts known successful nested edits even on parent failure, never guesses at missing arguments", () => {
+	const sm = SessionManager.inMemory();
+	sm.appendMessage({ role: "toolResult", toolCallId: "script", toolName: "codemode", isError: true,
+		content: [], timestamp: 1, nestedCalls: { complete: false, calls: [
+			{ id: "1", name: "edit", status: "ok", argumentsBytes: 120000 },
+			{ id: "2", name: "write", status: "unfinished" },
+			{ id: "3", name: "edit", status: "error" },
+			{ id: "4", name: "workspace__edit", status: "ok", argumentsBytes: 120000 },
+			{ id: "5", name: "workspace__edit", status: "ok", arguments: { dryRun: true } },
+		] } });
+	const data = recap(sm.getBranch());
+	assert.equal(data.edits, 1);
+	assert.equal(data.tools, 1);
+	assert.equal(data.failures, 1);
+	assert.match(recapNotice(data, 0, "idle"), /partial/i);
+});
+
 test("open decisions keep only unresolved activity metadata and sanitize labels", () => {
 	const items: Activity[] = [
 		{ source: "plan", id: "current", label: "\x1b[31mPlan\x1b[0m review\n", state: "waiting", detail: " Approve\tor revise " },

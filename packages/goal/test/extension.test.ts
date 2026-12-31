@@ -53,7 +53,7 @@ function harness(options: HarnessOptions = {}) {
 		},
 		on(name: string, handler: (event: unknown, ctx: ExtensionContext) => unknown) {
 			handlers.set(name, [...(handlers.get(name) ?? []), handler]);
-			return () => {};
+			return () => handlers.set(name, handlers.get(name)!.filter(h => h !== handler));
 		},
 		registerCommand(name: string, command: RegisteredCommand) { commands.set(name, command); },
 		registerTool(tool: ToolDefinition) { tools.set(tool.name, tool); },
@@ -288,8 +288,11 @@ test("auto stops on user redirect, abort, error, session change and session tree
 	assert.equal(await changed.startPrompt(otherCtx).then(e => e.systemPromptOptions.sections.goal), undefined);
 
 	const tree = harness({ confirm: true });
+	assert.equal(tree.handlers.has("agent_before_settle"), false);
 	await tree.command("--continue work");
+	assert.equal(tree.handlers.get("agent_before_settle")?.length, 1);
 	await tree.handlers.get("session_tree")![0]({ type: "session_tree" }, tree.ctx);
+	assert.equal(tree.handlers.get("agent_before_settle")?.length, 0);
 	assert.equal(tree.statuses.has("statusline:goal"), false);
 	assert.equal(tree.activity.at(-1)!.state, "removed");
 	assert.equal(await tree.settle(), undefined);

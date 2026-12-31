@@ -152,8 +152,8 @@ test("plan mode exposes only the read-only allow-list and blocks every other too
 
 	const selected = [
 		"read", "ls", "find", "grep", "ask_question",
-		"context_search", "context_read", "context_stats", "context_usage", "context_checkpoint", "context_compact", "task_archive",
-		"task_list", "task_get", "change_summary",
+		"context_search", "context_read", "context_stats", "context_compact", "task_write",
+		"task_list", "change_summary",
 		"bash", "write", "edit", "powershell", "codemode", "tool_search",
 		"mcp__server__write", "invoke_subagent", "post_message", "custom_tool",
 	];
@@ -162,8 +162,8 @@ test("plan mode exposes only the read-only allow-list and blocks every other too
 	const modelTools = event.systemPromptOptions.selectedTools;
 	assert.deepEqual(modelTools, [
 		"read", "ls", "find", "grep", "ask_question",
-		"context_search", "context_read", "context_stats", "context_usage",
-		"task_list", "task_get", "change_summary", "present_plan",
+		"context_search", "context_read", "context_stats",
+		"task_list", "change_summary", "present_plan",
 	]);
 	assert.ok(modelTools.every(name => ALLOWED_TOOLS.has(name)));
 	for (const blocked of ["bash", "write", "edit", "powershell", "codemode", "tool_search", "mcp__server__write", "invoke_subagent", "post_message", "custom_tool", "unknown_tool"]) {
@@ -270,7 +270,7 @@ test("cancelled or aborted review stays in plan mode and removes abort listeners
 	const controller = new AbortController();
 	const pending = h.execute("# Abort me", controller.signal);
 	await flush();
-	assert.equal(getEventListeners(controller.signal, "abort").length, 1);
+	assert.match(h.render(60).join("\n"), /Abort me/, "abort an open review, not a skipped one");
 	controller.abort();
 	const result = await pending;
 	assert.equal(result.details.status, "cancelled");
@@ -334,6 +334,19 @@ test("session reset or /plan off during an open review invalidates it and never 
 	assert.ok(!h.activities.some(item => item.state === "done"));
 });
 
+test("an approval delivered in the same tick as off/on cannot release the replacement plan", async () => {
+	const h = harness();
+	await h.command("on");
+	const pending = h.execute("previous review");
+	h.press(left, left, enter);
+	const off = h.command("off");
+	const on = h.command("on");
+	await Promise.all([off, on]);
+	assert.equal((await pending).details.status, "stale");
+	assert.ok((await h.toolCall("write"))?.block);
+	assert.equal(h.status("statusline:plan"), "plan");
+});
+
 test("plan review refuses non-interactive hosts without approving or leaving plan mode", async () => {
 	for (const options of [{ mode: "print" as const, hasUI: false }, { mode: "json" as const, hasUI: false }]) {
 		const h = harness(options);
@@ -347,6 +360,15 @@ test("plan review refuses non-interactive hosts without approving or leaving pla
 		await h.command("off");
 		assert.equal(await h.toolCall("bash"), undefined);
 	}
+});
+
+test("/plan <task> enables read-only mode without replacing an RPC client's unseen draft", async () => {
+	const h = harness({ mode: "rpc", hasUI: true });
+	await h.command("Review the change");
+	assert.deepEqual(h.editorSets, []);
+	assert.equal(h.sent, 0);
+	assert.ok((await h.toolCall("write"))?.block);
+	assert.match(h.notices.at(-1)!.text, /not.*editor/i);
 });
 
 test("/plan <task> prefills the editor without sending and preserves a draft", async () => {

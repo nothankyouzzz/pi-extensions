@@ -5,6 +5,7 @@ import { copyToClipboard, type ExtensionAPI, type ExtensionCommandContext } from
 import { selectionPicker } from "@nothankyouzzz/pi-contracts/selection";
 import { offerHistory } from "@nothankyouzzz/pi-contracts/history";
 import { askSideQuestion } from "@nothankyouzzz/pi-contracts/side";
+import { branchScope } from "@nothankyouzzz/pi-kit/extension";
 import { isWorker } from "@nothankyouzzz/pi-contracts";
 import { createBrowser, historyKeys, type BrowserComponent, type BrowserResult } from "./browser.ts";
 import { BOOKMARK_ENTRY, appendQuote, indexBranch, quoteEntry } from "./history.ts";
@@ -23,14 +24,11 @@ export default function history(pi: ExtensionAPI) {
 
 	const bindings = historyKeys.register(pi);
 	let active: BrowserComponent | undefined;
-	const closeActive = () => {
+	branchScope(pi, () => {
 		const current = active;
 		active = undefined;
 		current?.close();
-	};
-	pi.on("session_shutdown", closeActive);
-	// A branch switch makes an open snapshot stale. Tools always read fresh.
-	pi.on("session_tree", closeActive);
+	});
 
 	registerContextTools(pi);
 	registerSearch(pi);

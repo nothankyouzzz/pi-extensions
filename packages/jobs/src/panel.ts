@@ -198,7 +198,7 @@ export function createJobsPanel(manager: JobManager, initial: { view?: View; id?
 
 	function renderList(width: number): string[] {
 		const jobs = manager.list();
-		if (!jobs.length) return [theme.fg("muted", "No background jobs. Ask Pi to start one with monitor_start.")];
+		if (!jobs.length) return [theme.fg("muted", "No background jobs. Ask Pi to start one with job_start.")];
 		let index = jobs.findIndex(job => job.id === selected(jobs)?.id);
 		if (index < 0) index = 0;
 		selectedId = jobs[index].id;

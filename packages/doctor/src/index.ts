@@ -30,7 +30,7 @@ function registrations(pi: ExtensionAPI) {
 	}
 	for (const tool of pi.getAllTools()) {
 		const source = tool.sourceInfo.source;
-		if (source === "builtin" || source === "sdk" || tool.namespace || tool.name.startsWith("mcp__")) continue;
+		if (source === "builtin" || source === "sdk" || (tool.namespace && !["workers", "workspace", "artifacts"].includes(tool.namespace.name)) || tool.name.startsWith("mcp__")) continue;
 		if ((tool.exposure === "direct" || tool.exposure === "model-only") && namePattern.test(tool.name)) names.add(tool.name);
 	}
 	return names;
@@ -108,12 +108,22 @@ export default function doctor(pi: ExtensionAPI) {
 		},
 	});
 
+	pi.on("before_agent_start", ({ systemPromptOptions: { selectedTools, sections } }) => {
+		if (selectedTools.includes("codemode") && selectedTools.includes("pi_diagnostics")) {
+			sections.diagnostics = "For reload or registration issues use codemode tools.pi_diagnostics({names}).";
+		}
+	});
 	pi.registerTool({
 		name: "pi_diagnostics", label: "Pi diagnostics", parameters,
+		outputSchema: Type.Object({ report: Type.String(), missing: Type.Array(Type.String()), added: Type.Array(Type.String()) }),
+		prepareLoadout: ({ declared }) => declared.some(t => t.name === "codemode") ? { hiddenDeclarations: ["pi_diagnostics"] } : undefined,
+		promptSnippet: "Check missing tools or slash commands and compare Pi reloads",
 		description: "Read the last Pi reload comparison and check which tools and slash commands are registered or active. Metadata only; does not run or enable tools.",
 		annotations: { readOnlyHint: true, idempotentHint: true },
 		async execute(_id, args) {
-			return { content: [{ type: "text", text: report(pi, last, args.names ?? []) }], details: undefined };
+			const text = report(pi, last, args.names ?? []);
+			return { content: [{ type: "text", text }], details: undefined,
+				structuredContent: { report: text, missing: last?.lost ?? [], added: last?.added ?? [] } };
 		},
 	});
 }

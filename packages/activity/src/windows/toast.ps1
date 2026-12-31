@@ -25,19 +25,6 @@ public static class PiWindow {
         try { using (var p = Process.GetProcessById((int)Pid(h))) return p.ProcessName.ToLowerInvariant(); }
         catch { return ""; }
     }
-    public static bool TerminalInFront() {
-        var h = GetForegroundWindow();
-        switch (ClassName(h)) {
-            case "CASCADIA_HOSTING_WINDOW_CLASS": case "ConsoleWindowClass":
-            case "mintty": case "org.wezfurlong.wezterm": return true;
-        }
-        switch (ProcessName(h)) {
-            case "windowsterminal": case "openconsole": case "conhost": case "wezterm-gui":
-            case "mintty": case "code": case "code - insiders": case "alacritty":
-            case "tabby": case "warp": return true;
-        }
-        return false;
-    }
     static IntPtr target;
     static uint owner;
     static string windowClass;
@@ -68,7 +55,9 @@ public static class PiWindow {
     public static bool InFront() { return GetForegroundWindow() == target; }
 }
 '@
-if (-not $allowFocused -and $operation -ne 'test' -and [PiWindow]::TerminalInFront()) { exit 10 }
+# A different terminal or editor in front says nothing about Pi's window.
+$clickable = [PiWindow]::Capture($terminal)
+if (-not $allowFocused -and $operation -ne 'test' -and $clickable -and [PiWindow]::InFront()) { exit 10 }
 Set-PiIdentity
 $null = [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType=WindowsRuntime]
 $null = [Windows.UI.Notifications.ToastNotification, Windows.UI.Notifications, ContentType=WindowsRuntime]
@@ -77,7 +66,6 @@ $sender = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifi
 # A new, unpackaged AUMID can return E_NOTFOUND until the first Show().
 $setting = $sender.Setting
 if ($null -ne $setting -and $setting -ne 'Enabled') { exit 11 }
-$clickable = [PiWindow]::Capture($terminal)
 $xml = [Windows.Data.Xml.Dom.XmlDocument]::new()
 $xml.LoadXml('<toast><visual><binding template="ToastGeneric"><text/></binding></visual></toast>')
 $binding = $xml.GetElementsByTagName('binding').Item(0)

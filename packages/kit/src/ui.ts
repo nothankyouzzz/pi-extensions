@@ -1,5 +1,19 @@
-import type { ExtensionCommandContext, Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
-import { matchesKey, stripTerminalSequences, truncateToWidth, visibleWidth, type KeybindingsManager, type KeyId } from "@earendil-works/pi-tui";
+import type { ExtensionCommandContext, ExtensionContext, Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
+import { Text, TruncatedText, matchesKey, stripTerminalSequences, truncateToWidth, visibleWidth, type KeybindingsManager, type KeyId } from "@earendil-works/pi-tui";
+
+/** RPC has UI, but getEditorText() cannot read the client's draft. */
+export function canEditDraft(ctx: Pick<ExtensionContext, "mode" | "hasUI">) {
+	return ctx.mode === "tui" && ctx.hasUI;
+}
+
+/** A wide grapheme cannot fit a one-column text component. */
+export function toolText(text: string, expanded = false) {
+	const component = expanded ? new Text(text, 0, 0) : new TruncatedText(text, 0, 0);
+	return {
+		invalidate: () => component.invalidate(),
+		render: (width: number) => width >= 2 ? component.render(width) : width === 1 ? ["…"] : [],
+	};
+}
 
 // Preserve SGR colors, but not embedded newlines or cursor controls.
 export function singleLine(text: string): string {

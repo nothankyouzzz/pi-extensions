@@ -3,9 +3,9 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { createAssistantMessageEventStream, getCurrentTools, type AssistantMessage } from "@earendil-works/pi-ai";
+import { createAssistantMessageEventStream, getCurrentSystemMessage, getCurrentTools, type AssistantMessage, type Message } from "@earendil-works/pi-ai";
 import {
-	createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager,
+	createAgentSession, createCodemodeExtension, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager,
 	type ExtensionAPI, type ExtensionUIContext,
 } from "@earendil-works/pi-coding-agent";
 import {
@@ -14,6 +14,9 @@ import {
 import { Type } from "typebox";
 import { theme } from "../../../test-utils/tui.ts";
 import plan from "../src/index.ts";
+import history from "../../history/src/index.ts";
+import workspace from "../../workspace-tools/src/index.ts";
+import doctor from "../../doctor/src/index.ts";
 import type { ReviewScreen } from "../src/review.ts";
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
@@ -30,7 +33,7 @@ function lastToolResult(messages: readonly any[]) {
 	return result ? { text: textOf(result.content), isError: result.isError === true } : undefined;
 }
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, scripts?: { mode: "on" | "only"; planFirst: boolean }) {
 	const dir = mkdtempSync(join(tmpdir(), "pi-plan-session-"));
 	t.after(() => rmSync(dir, { recursive: true, force: true }));
 	t.mock.property(process, "env", {
@@ -39,11 +42,10 @@ async function fixture(t: TestContext) {
 	});
 	t.mock.method(globalThis, "fetch", async () => { throw new Error("no network in plan tests"); });
 
+	const requests: Message[][] = [];
 	const offered: string[][] = [];
-	const declarations: Record<string, any>[] = [];
 	const offeredDeclarations: any[][] = [];
 	const errors: string[] = [];
-	const notices: { text: string; level?: string }[] = [];
 	const statuses = new Map<string, string | undefined>();
 	let screen: ReviewScreen | undefined;
 	let reviewPrompts = 0;
@@ -66,13 +68,11 @@ async function fixture(t: TestContext) {
 			contextWindow: 128000, maxTokens: 2048, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 		}],
 		streamSimple(model: any, context: any) {
+			requests.push(structuredClone(context.messages));
 			const tools = getCurrentTools(context.messages);
 			const names = tools.map((tool: any) => tool.name);
 			offered.push(names);
 			offeredDeclarations.push(tools.map((tool: any) => ({ ...tool })));
-			for (const tool of tools) {
-				if (!declarations.some(item => item.name === tool.name)) declarations.push({ ...tool });
-			}
 			const last = context.messages.at(-1);
 			const input = last?.role === "user" ? textOf(last.content) : "";
 			let call: { name: string; arguments: Record<string, unknown> } | undefined;
@@ -108,19 +108,24 @@ async function fixture(t: TestContext) {
 	});
 	const model = runtime.getModel("fixture", "one");
 	assert.ok(model);
-	const settingsManager = SettingsManager.inMemory({ retry: { enabled: false } });
+	const settingsManager = SettingsManager.inMemory({ retry: { enabled: false }, codemode: { mode: scripts?.mode ?? "on" } });
 	const probe = (pi: ExtensionAPI) => {
 		const tool = (name: string) => ({
 			name, label: name, description: `Fixture ${name} tool`, parameters: Type.Object({}),
 			async execute() { return { content: [{ type: "text" as const, text: name }], details: {} }; },
 		});
+		if (scripts) {
+			pi.registerTool({ ...tool("lookup"), exposure: "codemode" });
+			return;
+		}
 		pi.registerTool(tool("custom_tool"));
 		pi.registerTool(tool("context_search"));
 		pi.registerTool(tool("task_list"));
 	};
+	const surface = [createCodemodeExtension(), history, workspace, doctor, probe];
 	const resourceLoader = new DefaultResourceLoader({
 		cwd: dir, agentDir: dir, settingsManager, noSkills: true, noContextFiles: true,
-		extensionFactories: [plan, probe],
+		extensionFactories: !scripts ? [plan, probe] : scripts.planFirst ? [plan, ...surface] : [...surface, plan],
 	});
 	await resourceLoader.reload();
 	const session = (await createAgentSession({
@@ -132,7 +137,7 @@ async function fixture(t: TestContext) {
 		mode: "tui",
 		onError: error => errors.push(error.error),
 		uiContext: {
-			notify(text: string, level?: string) { notices.push({ text, level }); },
+			notify() {},
 			setStatus(key: string, value?: string) { statuses.set(key, value); },
 			getEditorText: () => "",
 			setEditorText() {},
@@ -158,12 +163,64 @@ async function fixture(t: TestContext) {
 		await command.handler(args, runner.createCommandContext());
 	}
 	return {
-		dir, session, offered, declarations, offeredDeclarations, errors, notices, statuses,
+		dir, session, requests, offered, offeredDeclarations, errors, statuses,
 		runPlan,
 		get screen() { return screen; },
 		get reviewPrompts() { return reviewPrompts; },
 	};
 }
+
+for (const planFirst of [true, false]) {
+	test(`Plan preserves the provider's prefix and removes script hints (Plan loaded ${planFirst ? "first" : "last"})`, async t => {
+		const h = await fixture(t, { mode: "on", planFirst });
+		h.session.setActiveToolsByName([...h.session.getActiveToolNames(), "codemode"]);
+		await h.session.prompt("regular");
+		const normal = h.offered[0];
+		assert.ok(normal.includes("codemode"));
+		assert.ok(!normal.includes("workspace__edit"));
+		assert.ok(!normal.includes("pi_diagnostics"));
+		const before = getCurrentSystemMessage(h.requests[0])!.sections!;
+		assert.match(before.codemode!, /lookup/);
+		assert.match(before.script_tools!, /workspace/);
+		assert.match(before.diagnostics!, /pi_diagnostics/);
+
+		await h.runPlan("on");
+		await h.session.prompt("planning");
+		await h.session.prompt("planning again");
+		for (const i of [1, 2]) {
+			assert.deepEqual([...h.offered[i]].sort(), ["context_read", "context_search", "context_stats", "present_plan", "read"]);
+			const sections = getCurrentSystemMessage(h.requests[i])!.sections!;
+			for (const key of ["codemode", "script_tools", "diagnostics"]) assert.equal(sections[key], undefined, key);
+		}
+		await h.runPlan("off");
+		await h.session.prompt("regular again");
+		assert.deepEqual([...h.offered[3]].sort(), [...normal].sort());
+		const after = getCurrentSystemMessage(h.requests[3])!.sections!;
+		for (const key of ["codemode", "script_tools", "diagnostics"]) assert.equal(after[key], before[key], key);
+		for (const [i, prior] of h.requests.slice(0, -1).entries()) {
+			assert.deepEqual(h.requests[i + 1].slice(0, prior.length), prior, `request ${i + 1} must only append`);
+		}
+		assert.deepEqual(h.errors, []);
+	});
+}
+
+test("Plan first with Codemode only: keep readers usable and restore the normal loadout before reload", async t => {
+	const h = await fixture(t, { mode: "only", planFirst: true });
+	h.session.setActiveToolsByName([...h.session.getActiveToolNames().filter(n => n !== "context_search" && n !== "edit"), "codemode"]);
+	await h.runPlan("on");
+	await h.session.prompt("planning");
+	assert.deepEqual([...h.offered[0]].sort(), ["context_read", "context_stats", "present_plan", "read"]);
+	assert.equal(getCurrentSystemMessage(h.requests[0])!.sections!.codemode, undefined);
+	assert.ok(!h.session.getActiveToolNames().includes("context_search"));
+	await h.session.reload();
+	await h.session.prompt("ordinary");
+	assert.deepEqual(h.offered[1], ["codemode"]);
+	assert.ok(h.session.getActiveToolNames().includes("read"));
+	assert.ok(h.session.getActiveToolNames().includes("bash"));
+	assert.ok(!h.session.getActiveToolNames().includes("edit"));
+	assert.ok(!h.session.getActiveToolNames().includes("present_plan"));
+	assert.deepEqual(h.errors, []);
+});
 
 test("real Pi loadout exposes present_plan schema only in plan mode and enforces blocking", async t => {
 	const h = await fixture(t);

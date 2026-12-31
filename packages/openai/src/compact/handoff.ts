@@ -2,6 +2,7 @@ import {
 	DEFAULT_COMPACTION_SETTINGS, estimateTokens, type CompactionEntry, type CompactionResult,
 	type ExtensionAPI, type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
+import { isWorker, workerRefusal } from "@nothankyouzzz/pi-contracts";
 import type { Target } from "../routes.ts";
 import { codex, portable, type NativeState } from "./codex.ts";
 
@@ -73,13 +74,24 @@ export function createHandoff(pi: ExtensionAPI, active: (ctx: ExtensionContext) 
 		if (state.phase === "pending" && matches(state.transfer, entryId, model)) return state.result;
 	}
 
-	function reset() { state = { phase: "idle" }; }
+	let unsubscribe: (() => void) | undefined;
+	function reset() {
+		unsubscribe?.();
+		unsubscribe = undefined;
+		state = { phase: "idle" };
+	}
+	pi.on("session_tree", reset);
 	pi.on("session_start", reset);
 	pi.on("session_shutdown", reset);
 	pi.on("agent_settled", () => { if (state.phase === "pending") reset(); });
 
 	pi.on("input", async (event, ctx) => {
-		function stop() {
+		async function stop() {
+			if (event.source === "rpc" && isWorker()) {
+				// Await acknowledgement before Pi sends a successful handled ACK.
+				// A disconnected host must not turn a refusal into a model call.
+				try { await workerRefusal?.(pi)?.("checkpoint-handoff"); } catch { /* still consume the prompt */ }
+			}
 			if (ctx.mode === "tui" && event.source === "interactive" && !ctx.ui.getEditorText()) ctx.ui.setEditorText(event.text);
 			return { action: "handled" } as const;
 		}
@@ -105,6 +117,13 @@ export function createHandoff(pi: ExtensionAPI, active: (ctx: ExtensionContext) 
 			if (result) {
 				guard();
 				state = { phase: "pending", transfer, result };
+				unsubscribe = pi.on("turn_end", ({ entries }, context) => {
+					if (state.phase !== "pending" || state.transfer !== transfer || entries.some(e => e.type === "compaction")) return;
+					const current = active(context);
+					if (current && matches(transfer, current.entry.id, context.model)) {
+						return { entries: [...entries, { type: "compaction", ...result }] };
+					}
+				});
 			}
 		} catch {
 			ctx.ui.notify("Could not convert the Codex checkpoint. Switch back to the original model or retry.", "error");
@@ -112,13 +131,6 @@ export function createHandoff(pi: ExtensionAPI, active: (ctx: ExtensionContext) 
 		} finally {
 			if (state.phase !== "pending") reset();
 		}
-	});
-
-	pi.on("turn_end", ({ entries }, ctx) => {
-		if (state.phase !== "pending" || entries.some(e => e.type === "compaction")) return;
-		const current = active(ctx);
-		const result = current && pending(current.entry.id, ctx.model);
-		if (result) return { entries: [...entries, { type: "compaction", ...result }] };
 	});
 
 	return {

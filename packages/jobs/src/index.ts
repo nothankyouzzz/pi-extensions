@@ -3,12 +3,13 @@ import { offerActivityPanel, publishActivity } from "@nothankyouzzz/pi-contracts
 import { offerCheckRunner } from "@nothankyouzzz/pi-contracts/checks";
 import { isWorker } from "@nothankyouzzz/pi-contracts";
 import { statusline } from "@nothankyouzzz/pi-contracts/statusline";
-import { showError, plainLine } from "@nothankyouzzz/pi-kit/extension";
+import { branchScope, offerWork, service, showError, plainLine } from "@nothankyouzzz/pi-kit/extension";
 import { activityDetail, activityState, jobListText, jobStartMessage, jobStopMessage, statusLabel } from "./format.ts";
 import { commandProblem, cwdProblem, JobManager, type JobEvent } from "./manager.ts";
 import { createJobsPanel } from "./panel.ts";
 import { registerLoop } from "./loop.ts";
 import { watchCommand } from "./watch.ts";
+import { jobInbox, presentJob } from "./delivery.ts";
 import { createJobTools } from "./tools.ts";
 
 function announce(ctx: ExtensionContext, text: string, level: "info" | "warning" | "error" = "info"): void {
@@ -42,6 +43,7 @@ export default function jobs(pi: ExtensionAPI) {
 			lastStatusText = undefined;
 		}
 		cancelLoop();
+		inbox.reset();
 		manager.reset(reason);
 		if (ctx) publishStatus(ctx);
 		else publishStatus();
@@ -64,23 +66,25 @@ export default function jobs(pi: ExtensionAPI) {
 		},
 	});
 
+	const inbox = jobInbox(pi);
+	offerWork(pi, "jobs", () => manager.hasRunning());
 	const cancelLoop = registerLoop(pi, manager);
-	pi.on("session_start", (_event, ctx) => resetFor("session", ctx));
-	pi.on("session_tree", (_event, ctx) => resetFor("tree", ctx));
-	pi.on("session_shutdown", (_event, ctx) => {
-		resetFor("shutdown", ctx);
-		currentCtx = undefined;
+	branchScope(pi, (ctx, reason) => {
+		resetFor(reason, ctx);
+		if (reason === "shutdown") currentCtx = undefined;
 	});
 
-	const tools = createJobTools(manager, { onContext: rememberContext });
+	const tools = createJobTools(manager, {
+		onContext: rememberContext, inbox, present: job => presentJob(pi, job),
+		capture: id => service(pi, "pi.artifacts.capture.v1")?.("job_status", id),
+	});
 	pi.registerTool(tools.start);
-	pi.registerTool(tools.list);
-	pi.registerTool(tools.read);
+	pi.registerTool(tools.status);
 	pi.registerTool(tools.stop);
 
 	async function openPanel(ctx: ExtensionCommandContext, initial?: { view?: "list" | "log"; id?: string }) {
 		if (ctx.mode !== "tui" || !ctx.hasUI) {
-			announce(ctx, jobListText(manager.list()));
+			announce(ctx, jobListText(manager.list().map(job => presentJob(pi, job))));
 			return;
 		}
 		await ctx.ui.custom<void>((tui, theme, keys, done) => createJobsPanel(manager, initial ?? {}, {
@@ -238,7 +242,6 @@ export default function jobs(pi: ExtensionAPI) {
 			if (arg.startsWith("stop ")) return stopJob(arg.slice(5).trim(), ctx);
 			const job = manager.get(arg);
 			if (job) return openPanel(ctx, { view: "log", id: job.id });
-			if (ctx.hasUI) return ctx.ui.notify(`Usage: /jobs [list|start <command>|stop <id>|<id>]`, "warning");
 			announce(ctx, "Usage: /jobs [list|start <command>|stop <id>|<id>]", "warning");
 		},
 	});

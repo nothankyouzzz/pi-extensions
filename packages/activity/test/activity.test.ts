@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { publishActivity } from "@nothankyouzzz/pi-contracts/activity";
 import { context, host } from "./fake.ts";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
+import tasks from "../../tasks/src/index.ts";
 
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -108,6 +110,33 @@ test("startup events survive session_start in order; tree and shutdown reset; ag
 	await h.fire("session_start", { type: "session_start", reason: "resume" }, ctx.value);
 	publishActivity(h.pi, { source: "plan", id: "p", label: "Plan", state: "done" });
 	assert.deepEqual((await h.call("activity_list", {})).entries, [{ source: "plan", id: "p", label: "Plan", state: "done" }]);
+});
+
+test("Tasks and Activity converge on the selected branch in either listener order", async t => {
+	noWorker(t);
+	for (const tasksFirst of [true, false]) {
+		const h = host();
+		tasks(h.pi);
+		if (tasksFirst) h.handlers.get("session_tree")!.reverse();
+		const sm = SessionManager.inMemory();
+		const ctx = context().value;
+		Object.assign(ctx, { sessionManager: sm });
+		Object.assign(ctx.ui, { setStatus() {} });
+		const root = sm.appendCustomEntry("root", {});
+		const id = sm.appendCustomEntry("tasks", { version: 1, action: "create", task: {
+			id: "t1", title: "private", status: "pending", dependencies: [],
+		} });
+		sm.branch(root);
+		await h.fire("session_start", {}, ctx);
+		for (const newLeafId of [id, root, id]) {
+			sm.branch(newLeafId);
+			await h.fire("session_tree", { newLeafId }, ctx);
+			const list = await h.call("activity_list", { source: "tasks" });
+			assert.equal(list.total, newLeafId === id ? 1 : 0);
+			assert.doesNotMatch(JSON.stringify(list), /private/);
+		}
+		await h.fire("session_shutdown", {}, ctx);
+	}
 });
 
 test("activity_list filters, bounds results and stays out of workers", async t => {

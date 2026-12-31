@@ -2,4 +2,4 @@
 "@nothankyouzzz/pi-tasks": minor
 ---
 
-Configure the opening task filter and automatic archiving. Replay the original archive decision for each batch.
+Choose the initial task view. Completed batches now close automatically regardless of the previous preference.

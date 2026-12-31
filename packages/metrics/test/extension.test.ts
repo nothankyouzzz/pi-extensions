@@ -56,7 +56,7 @@ function harness(t: TestContext, mode = "tui", worker = false) {
 		sessionManager: { getBranch: () => branch, getSessionId: () => sessionId },
 		model: { provider: "one", id: "quick" }, thinkingLevel: "high" };
 	const bind = () => metrics({
-		on(name: string, handler: (event: unknown, ctx: unknown) => void) { handlers.set(name, handler); },
+		on(name: string, handler: (event: unknown, ctx: unknown) => void) { handlers.set(name, handler); return () => handlers.delete(name); },
 		registerCommand(name: string, command: RegisteredCommand) { commands.set(name, command.handler); },
 		appendEntry(type: string, data: unknown) { appended.push({ type, data }); },
 	} as unknown as ExtensionAPI);
@@ -75,7 +75,8 @@ function harness(t: TestContext, mode = "tui", worker = false) {
 			emit("message_update", { assistantMessageEvent: { partial: message, type: "text_delta", delta: "private delta" } });
 		},
 		finish() { emit("message_end", { message }); },
-		end() { emit("turn_end", { messageEntryId: "assistant" }); },
+		hasBoundary: () => handlers.has("turn_end"),
+		end() { handlers.get("turn_end")?.({ messageEntryId: "assistant" }, ctx); },
 		reload(nextId = sessionId) {
 			emit("session_shutdown", { reason: "reload" });
 			handlers.clear();
@@ -101,8 +102,11 @@ test("default is in-memory only; the two statusline slots follow stream, branch 
 	h.advance(1_000);
 	assert.equal(h.statuses.get("statusline:ttft"), "ttft 200ms");
 	assert.match(h.statuses.get("statusline:tps")!, /^~.* t\/s /);
+	assert.equal(h.hasBoundary(), false);
 	h.finish();
+	assert.equal(h.hasBoundary(), true);
 	h.end();
+	assert.equal(h.hasBoundary(), false);
 	assert.equal(h.timers.size, 0);
 	assert.equal(h.statuses.get("statusline:tps"), "100 t/s");
 	assert.equal(h.appended.length, 0);

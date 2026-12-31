@@ -1,6 +1,6 @@
 # @nothankyouzzz/pi-rewind
 
-Opt-in, memory-only checkpoints for Pi's `edit` and `write` tools. Review a per-turn change, preview its diff and restore one existing file when its current contents still match the recorded result.
+Opt-in, memory-only checkpoints for Pi text edits and [versioned batches](../workspace-tools). Review a per-turn change, preview its diff and restore one existing file when its current contents still match the recorded result.
 
 ```sh
 # After pnpm install and pnpm build at the workspace root:
@@ -22,7 +22,7 @@ The TUI only returns a restore or export request. Restoration always closes the 
 
 ## What is captured
 
-Only successful Pi `edit` and `write` tool calls, grouped by turn and file:
+Successful Pi `edit`, `write` and `workspace__edit` calls, grouped by turn and file. Batch edits report their committed file identities; failed and dry-run batches do not issue change records.
 
 - Several `edit`/`write` calls to one file in the same turn become one checkpoint: the content before the first change in that turn and the content after the final change. Separate files are separate checkpoints, and a later turn creates a new checkpoint.
 - Failed calls and other tools (`bash`, custom tools, user shell edits) are ignored. Files changed outside Pi are not captured, so a restore may refuse.
@@ -68,7 +68,7 @@ Extending rewind beyond one `edit`/`write` file is not safe with the current evi
 
 **Safe next step (not implemented):** add a review-only attestation report, starting with an explicit manifest (paths and content hashes) that a shell or worker publishes for its own turn, or a before/after manifest captured around `bash` while clearly marked as unreliable under competing writers. Surface unattributed changes in `/rewind list` and never restore or delete them. The competing-edit test above is the first ambiguity such a report must flag before any broader restore is designed.
 
-With [pi-diff](../diff), use `/diff session` and `/diff last` to inspect these checkpoints in read-only mode. These do not include arbitrary shell edits. Only the `/rewind` command offers export or restore.
+With [pi-diff](../diff), use `/diff session`, `/diff request` and `/diff last` to inspect these checkpoints in read-only mode. While capture is enabled, `change_summary` can request their metadata and bounded patches by path; returned content can enter model context and session history. These do not include arbitrary shell edits. Only the `/rewind` command offers export or restore.
 
 ## Development
 

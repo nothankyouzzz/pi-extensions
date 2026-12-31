@@ -1,10 +1,10 @@
 import { join } from "node:path";
 import { sessionFiles } from "@nothankyouzzz/pi-kit/session-files";
-import { getAgentDir, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext, type TurnEndEvent } from "@earendil-works/pi-coding-agent";
 import { isWorker } from "@nothankyouzzz/pi-contracts";
 import { readPreferencesFile, writePreferencesFile } from "@nothankyouzzz/pi-contracts/preferences";
 import { statusline } from "@nothankyouzzz/pi-contracts/statusline";
-import { offerSettings, toggle, showError, sessionGuard } from "@nothankyouzzz/pi-kit/extension";
+import { offerSettings, toggle, showError, sessionGuard, onBranchChange } from "@nothankyouzzz/pi-kit/extension";
 import { RequestMetrics, type Progress, type Turn } from "./collector.ts";
 import { finalStatus, liveStatus, smoothRates } from "./format.ts";
 import { ENTRY_TYPE, History } from "./history.ts";
@@ -45,6 +45,7 @@ export default function metrics(pi: ExtensionAPI) {
 	let displayed: Progress | undefined;
 	let published: { ttft?: string; tps?: string } | undefined;
 	let pending: { turn: Turn; save: boolean } | undefined;
+	let endTurn: (() => void) | undefined;
 
 	function loadBranch(ctx: ExtensionContext) {
 		if (!loaded) history.restore(ctx.sessionManager.getBranch());
@@ -65,6 +66,8 @@ export default function metrics(pi: ExtensionAPI) {
 	}
 
 	function stop() {
+		endTurn?.();
+		endTurn = undefined;
 		clearInterval(timer);
 		timer = undefined;
 		displayed = undefined;
@@ -93,7 +96,7 @@ export default function metrics(pi: ExtensionAPI) {
 		publish(ctx);
 	});
 
-	pi.on("session_tree", (_event, ctx) => {
+	onBranchChange(pi, (_event, ctx) => {
 		if (!interactive(ctx)) return;
 		stop();
 		loaded = false;
@@ -136,10 +139,11 @@ export default function metrics(pi: ExtensionAPI) {
 		stop();
 		history.add(turn);
 		pending = { turn, save: prefs.persist };
+		endTurn = pi.on("turn_end", commit);
 		publish(ctx);
 	});
 
-	pi.on("turn_end", ({ messageEntryId }, ctx) => {
+	function commit({ messageEntryId }: TurnEndEvent, ctx: ExtensionContext) {
 		if (!prefs.enabled || ctx.mode !== "tui") return;
 		const completed = pending;
 		stop();
@@ -156,7 +160,7 @@ export default function metrics(pi: ExtensionAPI) {
 			}
 		}
 		history.remember(messageEntryId, completed.turn);
-	});
+	}
 
 	pi.on("agent_settled", (_event, ctx) => {
 		if (!request && !pending) return;
@@ -245,10 +249,11 @@ export default function metrics(pi: ExtensionAPI) {
 		try {
 			const cwd = ctx.sessionManager.getCwd?.() ?? stamp.cwd;
 			const dir = ctx.sessionManager.getSessionDir?.();
-			const infos = dir ? await sessionFiles(dir, MAX_SESSIONS + 1, { cwd, signal: stamp.signal }) : [];
+			const infos = dir ? await sessionFiles(dir, MAX_SESSIONS + 1, { cwd, signal: stamp.ioSignal }) : [];
 			if (!stamp.current() || stamp.signal?.aborted) return;
 			const paths = infos.map(info => info.path);
-			const { turns, sessions, available, truncated } = loadSavedInsights(paths);
+			const { turns, sessions, available, truncated } = await loadSavedInsights(paths, undefined, stamp.ioSignal);
+			if (!stamp.current() || stamp.signal?.aborted) return;
 			return openInsights(ctx, turns, { scope: "saved", sessions, availableSessions: available, truncated });
 		} catch (error) {
 			if (!stamp.current() || stamp.signal?.aborted) return;

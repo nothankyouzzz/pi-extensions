@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { CombinedAutocompleteProvider, type AutocompleteProvider } from "@earendil-works/pi-tui";
 import { registerSpeed } from "../src/speed.ts";
 import { tiers } from "../src/capabilities.ts";
 import { readPreferences, saveSpeed } from "../src/preferences.ts";
@@ -14,13 +15,17 @@ const api = { baseUrl: "https://api.openai.com/v1", provider: "openai", api: "op
 function fixture(t: TestContext) {
 	const dir = mkdtempSync(join(tmpdir(), "pi-speed-"));
 	t.after(() => rmSync(dir, { recursive: true, force: true }));
-	t.mock.property(process, "env", { ...process.env, PI_CODING_AGENT_DIR: dir, PI_SUBAGENT_ID: "" });
+	t.mock.property(process, "env", { ...process.env, PI_CODING_AGENT_DIR: dir, PI_SUBAGENT_ID: "", PI_AGENT_ROLE: "", PI_SWARM_MEMBER: "" });
 	const notices: string[] = [];
 	let status: string | undefined;
 	let selection: string | undefined;
 	let title = "";
 	let oauth = false;
+	let catalog: Set<string> | undefined;
+	let wrap!: (current: AutocompleteProvider) => AutocompleteProvider;
+	let registrations = 0;
 	const ctx = { model: codex, modelRegistry: { isUsingOAuth: () => oauth }, mode: "tui", ui: {
+		addAutocompleteProvider(factory: typeof wrap) { wrap = factory; registrations++; },
 		setStatus: (_: string, value: string) => { status = value; },
 		notify: (text: string) => notices.push(text),
 		select: (prompt: string) => { title = prompt; return selection; },
@@ -34,12 +39,14 @@ function fixture(t: TestContext) {
 			return () => events.delete(name);
 		},
 		registerCommand(name: string, command: { handler: Handler }) { commands.set(name, command.handler); },
-	} as unknown as ExtensionAPI, () => oauth ? new Set(["priority"]) : undefined);
+	} as unknown as ExtensionAPI, () => catalog ?? (oauth ? new Set(["priority"]) : undefined));
 	let request: ReturnType<typeof speed.request>;
 	const emit = (event: string, data = {}) => events.get(event)?.(data, ctx);
 	emit("session_start");
 	return {
 		ctx, emit, notices, events, setOAuth(value: boolean) { oauth = value; }, path: join(dir, "speed.json"), get status() { return status; }, get title() { return title; },
+		wrap, get registrations() { return registrations; },
+		refresh(ids: string[]) { catalog = new Set(ids); speed.refresh(ctx.model.provider); },
 		command(name: string, choice?: string) { selection = choice; return commands.get(name)!("", ctx); },
 		model(model: typeof codex) { ctx.model = model; emit("model_select", { model }); },
 		request(payload = {}) {
@@ -49,6 +56,58 @@ function fixture(t: TestContext) {
 		observe(data: unknown) { request?.observe(data); },
 	};
 }
+
+test("one terminal wrapper follows model, catalog and login changes without hiding /speed", async t => {
+	const pi = fixture(t);
+	const provider = pi.wrap(new CombinedAutocompleteProvider(["speed", "fast", "ultrafast", "other"].map(name => ({ name })), "/"));
+	const signal = new AbortController().signal;
+	const names = async (prefix = "/") => (await provider.getSuggestions([prefix], 0, prefix.length, { signal }))?.items.map(i => i.value);
+	assert.deepEqual(await names(), ["speed", "fast", "ultrafast", "other"]);
+	pi.model({ ...codex, id: "gpt-6.3-astra" });
+	assert.deepEqual(await names(), ["speed", "fast", "other"]);
+	assert.deepEqual(await names("/fas"), ["fast"]);
+	pi.refresh(["ultrafast"]);
+	assert.deepEqual(await names(), ["speed", "ultrafast", "other"]);
+	assert.deepEqual(await names("/fas"), ["ultrafast"]);
+	assert.equal(await names("/fast"), undefined, "Enter must not apply a different fuzzy match");
+	await pi.command("fast");
+	assert.match(pi.notices.at(-1)!, /Fast mode is unavailable/);
+	assert.equal(pi.request(), undefined);
+	pi.refresh([]);
+	assert.deepEqual(await names(), ["speed", "other"]);
+	pi.model(api);
+	assert.deepEqual(await names(), ["speed", "fast", "ultrafast", "other"]);
+	pi.setOAuth(true);
+	assert.deepEqual(await names(), ["speed", "other"]);
+	pi.refresh(["priority"]);
+	assert.deepEqual(await names(), ["speed", "fast", "other"]);
+	pi.model({ ...api, baseUrl: "https://example.test/v1" });
+	assert.deepEqual(await names(), ["speed", "other"]);
+	assert.equal(pi.registrations, 1);
+	const late = names();
+	pi.emit("session_shutdown");
+	assert.equal(await late, undefined);
+});
+
+test("speed filtering preserves other providers, argument menus, forced paths and completion methods", async t => {
+	const pi = fixture(t);
+	pi.refresh([]);
+	const result = { prefix: "/", items: [{ value: "fast", label: "file" }, { value: "fast:2", label: "other" }] };
+	const base: AutocompleteProvider = {
+		triggerCharacters: ["#"], async getSuggestions() { return result; },
+		applyCompletion(lines, cursorLine, cursorCol) { assert.equal(this, base); return { lines, cursorLine, cursorCol }; },
+		shouldTriggerFileCompletion() { assert.equal(this, base); return false; },
+	};
+	const wrapped = pi.wrap(base);
+	const signal = new AbortController().signal;
+	assert.equal(await wrapped.getSuggestions(["/model /"], 0, 8, { signal }), result);
+	assert.equal(await wrapped.getSuggestions(["/"], 0, 1, { signal, force: true }), result);
+	assert.deepEqual((await wrapped.getSuggestions(["/"], 0, 1, { signal }))?.items, [result.items[1]]);
+	assert.equal(result.items.length, 2);
+	assert.deepEqual(wrapped.triggerCharacters, ["#"]);
+	assert.equal(wrapped.shouldTriggerFileCompletion?.([""], 0, 0), false);
+	assert.deepEqual(wrapped.applyCompletion(["/"], 0, 1, result.items[1], "/"), { lines: ["/"], cursorLine: 0, cursorCol: 1 });
+});
 
 test("tier mapping, per-provider persistence, switching, cancel and toggle off", async t => {
 	const pi = fixture(t);
@@ -134,6 +193,30 @@ test("SIWC selections never turn on paid API acceleration or vice versa", async 
 	pi.setOAuth(true);
 	pi.model(api);
 	assert.equal(pi.request()?.service_tier, "priority");
+});
+
+test("explicit worker speed has no commands or preferences and rechecks tiers before dispatch", t => {
+	t.mock.property(process, "env", { ...process.env, PI_AGENT_ROLE: "worker", PI_TEAM_ID: "reader", PI_WORKER_SPEED: "ultrafast" });
+	let available = new Set(["ultrafast"]);
+	const ctx = { mode: "rpc", model: codex, modelRegistry: { isUsingOAuth: () => false } };
+	const handlers = new Map<string, (e: unknown, ctx: unknown) => void>();
+	const control = registerSpeed({ on: handlers.set.bind(handlers), registerCommand: assert.fail } as unknown as ExtensionAPI,
+		() => available);
+	handlers.get("session_start")!({}, ctx);
+	assert.equal(control.getSpeed(codex)?.selected, "ultrafast");
+	assert.equal(control.getSpeed({ ...codex, baseUrl: "https://example.test/" }), undefined);
+	const body = { model: codex.id };
+	assert.equal(control.request(codex)?.apply(body)?.service_tier, "ultrafast");
+	assert.throws(() => control.request(codex)?.apply({ ...body, service_tier: "flex" }), /Conflicting/);
+	const pending = control.request(codex)!;
+	available = new Set(["priority"]);
+	control.refresh(codex.provider);
+	assert.equal(control.getSpeed(codex), undefined);
+	assert.throws(() => pending.apply(body), /unavailable/);
+	available.add("ultrafast");
+	assert.equal(control.getSpeed(codex)?.selected, "ultrafast");
+	handlers.get("session_shutdown")!({}, ctx);
+	assert.throws(() => pending.apply(body), /unavailable/);
 });
 
 test("a concurrent writer or corrupted preferences cannot be overwritten", t => {

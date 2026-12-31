@@ -1,5 +1,9 @@
+import { discover, provide, type Host } from "./service.js";
 import type { Api, Model, Provider, StreamOptions } from "@earendil-works/pi-ai";
 import type { CompactionEntry, ExtensionContext, ModelRegistry, SessionProjection } from "@earendil-works/pi-coding-agent";
+
+export { discover, provide } from "./service.js";
+export type { HarnessServices, JobWatchEvent, ArtifactSource, ArtifactRef, ArtifactSink, CapturedFile, ChangeRecord } from "./harness.js";
 
 export type ProviderTarget = Pick<Model<Api>, "provider" | "api" | "baseUrl" | "id">;
 type Registry = Pick<ModelRegistry, "getRegisteredNativeProvider">;
@@ -33,6 +37,13 @@ export function providerCapabilities(registry: Registry, id: string) {
 	const provider: CapableProvider | undefined = registry.getRegisteredNativeProvider(id);
 	return provider?.[capabilities];
 }
+
+// A provider may consume an RPC prompt without making a model request. Only
+// explicit refusals travel here, never provider diagnostics or prompt data.
+const refusal = "pi.worker-input-refusal.v1";
+type Refuse = (code: "checkpoint-handoff") => Promise<void>;
+export function offerWorkerRefusal(pi: Host, report: Refuse) { return provide(pi, refusal, report); }
+export function workerRefusal(pi: Host) { return discover<Refuse>(pi, refusal); }
 
 export interface SideContext {
 	readonly messages: SessionProjection["messages"];

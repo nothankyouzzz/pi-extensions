@@ -1,14 +1,12 @@
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { offerActivityPanel, publishActivity } from "@nothankyouzzz/pi-contracts/activity";
-import { plainLine } from "@nothankyouzzz/pi-kit/extension";
+import { jobPermission, offerWork, plainLine } from "@nothankyouzzz/pi-kit/extension";
 import { commandProblem, cwdProblem, type JobManager } from "./manager.ts";
 import { jobDialog } from "./format.ts";
 
 const usage = "Usage: /loop every <5s–1h> <1–20 runs> <command> · /loop status · /loop cancel";
 const lifetime = 60 * 60 * 1000;
 const budget = "No Pi model calls. The command itself can incur costs.";
-type Rule = { decision: "allow" | "ask" | "deny"; reason: string };
-type Check = (ctx: ExtensionCommandContext) => Rule;
 type Batch = {
 	cwd: string; generation: number; count: number; total: number; deadline: number;
 	timer?: ReturnType<typeof setTimeout>; job?: string; next?: number;
@@ -27,6 +25,7 @@ export function parseLoop(args: string) {
  * Invalidating the batch object also invalidates any pending confirmation/completion. */
 export function registerLoop(pi: ExtensionAPI, manager: JobManager) {
 	let active: Batch | undefined;
+	offerWork(pi, "loop", () => !!active);
 
 	function status() {
 		if (!active) return "No active loop. " + usage;
@@ -47,8 +46,7 @@ export function registerLoop(pi: ExtensionAPI, manager: JobManager) {
 	function blocked(ctx: ExtensionCommandContext, batch: Batch) {
 		if (ctx.mode !== "tui" || !ctx.hasUI || !ctx.isProjectTrusted() || manager.generation !== batch.generation ||
 			ctx.cwd !== batch.cwd || cwdProblem(batch.cwd)) return "A live trusted TUI in the approved directory is required.";
-		let check: Check | undefined;
-		pi.events.emit("pi.job-permission.v1", (offer: Check) => { check ??= offer; });
+		const check = jobPermission(pi);
 		if (check) {
 			const rule = check(ctx);
 			if (rule.decision !== "allow") return plainLine(rule.reason) + " · Automatic runs require permission without a per-run prompt.";

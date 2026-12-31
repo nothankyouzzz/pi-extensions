@@ -38,6 +38,7 @@ test("launch and warm delivery keep the same identities; an explicit reply repla
 	});
 	await pool.request(a.id, send, { recipient: b.id, message: "Check the appendix" });
 	assert.equal(pool.messages[0].id, b.id);
+	assert.equal(pool.messages[0].delivery, "steer");
 	assert.ok(pool.messages[0].text.includes(a.id));
 	await pool.request(a.id, send, { recipient: "parent", message: "Found it" });
 	pool.settle(a.id, "Found it again");
@@ -45,13 +46,30 @@ test("launch and warm delivery keep the same identities; an explicit reply repla
 	pool.settle(b.id, "Not found");
 	assert.deepEqual(replies, ["Found it", "Not found"]);
 	await team.request(send, { recipient: "@children", message: "Try again" });
-	assert.deepEqual(pool.messages.slice(1).map(m => m.id), [a.id, b.id]);
+	assert.deepEqual(pool.messages.slice(1).map(m => [m.id, m.delivery]), [[a.id, "steer"], [b.id, "steer"]]);
 	pool.settle(a.id, "Second answer");
 	pool.settle(b.id, "", "offline");
 	assert.deepEqual(replies.slice(2), ["Second answer", "Worker failed: offline"]);
 	await team.request(send, { recipient: b.id, message: "Retry" });
 	assert.equal(pool.messages.at(-1)?.id, b.id);
 	assert.equal(pool.starts.length, 2);
+	await team.close();
+});
+
+test("acceleration is explicit for each top-level launch and is not delegated to descendants", async () => {
+	const { team, pool } = setup();
+	await assert.rejects(team.request(invoke, { ...task, speed: "invalid" }), /Invalid/);
+	const result = await team.request(invoke, { ...task, type_name: lead.name, speed: "fast" });
+	assert.match(JSON.stringify(result), /"speed":"fast"/);
+	const [parent] = pool.starts;
+	assert.equal(parent.speed, "fast");
+	await assert.rejects(pool.request(parent.id, invoke, { ...task, speed: "ultrafast" }), /coordinator/);
+	await pool.request(parent.id, invoke, task);
+	assert.equal(pool.starts[1].speed, undefined);
+	await team.request(invoke, { ...task, speed: "ultrafast" });
+	assert.equal(pool.starts[2].speed, "ultrafast");
+	await team.request(invoke, { ...task, speed: "standard" });
+	assert.equal(pool.starts[3].speed, "standard");
 	await team.close();
 });
 

@@ -288,12 +288,12 @@ export function createBrowser(index: HistoryIndex, controls: BrowserControls): B
 	}
 
 	function tabsLine(width: number) {
-		const names = FILTERS.map((item, i) => filterLabel(item, counts, width));
+		const names = FILTERS.map(item => filterLabel(item, counts, width));
 		const labels = names.map((name, i) => (i === FILTERS.indexOf(filter) ? `[${name}]` : name));
 		return tabs(theme, labels, FILTERS.indexOf(filter));
 	}
 
-	function emptyLine(width: number) {
+	function emptyLine() {
 		if (!index.entries.length) return "No user or assistant messages on this branch yet.";
 		if (!filtered.length) {
 			const needle = previewSafe(query);
@@ -344,7 +344,7 @@ export function createBrowser(index: HistoryIndex, controls: BrowserControls): B
 		} else {
 			body.push(tabsLine(width));
 			if (!entry) {
-				if (capacity > 2) body.push(theme.fg("muted", emptyLine(width)));
+				if (capacity > 2) body.push(theme.fg("muted", emptyLine()));
 				return { body, previewRows, listRows };
 			}
 			previewRows = capacity >= 11 ? 4 : capacity >= 7 ? 2 : 0;

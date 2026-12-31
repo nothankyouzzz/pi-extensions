@@ -1,4 +1,5 @@
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import { service } from "@nothankyouzzz/pi-kit/extension";
 import { hasUnsafeCharacters, type JobManager, type Trigger, type WatchEvent } from "./manager.ts";
 
 const usage = "Usage: /jobs watch [--wake] <id> [exit|failure|match <literal>] · /jobs unwatch <id>";
@@ -10,15 +11,20 @@ function delivery(pi: ExtensionAPI, ctx: ExtensionCommandContext, id: string, wa
 		const text = `Job ${id}: ${detail}. See /jobs ${id}.`;
 		// Never queue a delayed wake, attach logs or forward the match phrase.
 		const idle = wake && ctx.isProjectTrusted() && ctx.isIdle() && !ctx.hasPendingMessages() && !ctx.ui.getEditorText();
+		let woke = false;
 		if (idle) {
 			try {
 				pi.sendMessage({ customType: "job-watch", display: true,
 					content: text + " Notification only. Briefly inform the user; no further actions are authorized." },
 				{ triggerTurn: true });
-				return true;
+				woke = true;
 			} catch { /* No retry: keep the notice local. */ }
 		}
-		ctx.ui.notify(text + (wake ? " No model wake." : ""), event === "failed" || event === "timed_out" ? "warning" : "info");
+		if (!woke) ctx.ui.notify(text + (wake ? " No model wake." : ""), event === "failed" || event === "timed_out" ? "warning" : "info");
+
+		// A match can fire before exit. Notify at the delivery boundary, not
+		// on every job state transition. A banner cannot undo local delivery.
+		try { service(pi, "pi.jobs.watch.v1")?.(event); } catch { /* optional Activity integration */ }
 		return true;
 	};
 }

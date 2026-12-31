@@ -67,10 +67,12 @@ Worker launchers set `PI_AGENT_ROLE=worker`. The `isWorker()` helper also recogn
 
 ## Optional host integrations
 
-- `/activity` exports `publishActivity`, `watchActivity`, `offerActivityPanel` and `findActivityPanel`. Send short, non-sensitive display metadata only. An activity event never starts a model turn.
+The type-only `HarnessServices` map covers optional artifact capture, source lookup, job permission checks, explicit job-watch outcomes, batch change records and bounded review. Use Kit's reloadable `offer` and `service` adapters. Resolve each service at use time. Never send payloads directly over the discovery channel.
+
+- `/activity` exports `publishActivity`, `watchActivity`, `offerActivityPanel` and `findActivityPanel`. Send short, non-sensitive display metadata only. An activity event never starts a model turn. The reloadable Kit adapters `offerActivitySnapshot`/`replayActivity` use the typed snapshot protocol for leaf-scoped display replay after tree navigation. Use `offerWork`/`queryWork` for live busy decisions, not a dashboard cache. An absent service returns `undefined` so older event-only publishers still work.
 - `/side` offers a question editor through Pi's event bus; `askSideQuestion` returns false when no editor is available. Handing off a draft is not submission.
-- `/checks` offers a session-local runner for explicitly approved workspace checks. Jobs owns consent and process cleanup; Goal owns freshness. Discovery does not broadcast command text or logs.
-- `/tasks` lets the session owner expose list/claim/complete operations. The host scopes each access to specific task IDs and derives the actor from worker IPC. Session or branch changes revoke handles.
+- `/checks` offers a session-local runner for explicitly approved workspace checks. Jobs owns consent and process cleanup; Goal owns its approved evidence. Standalone Checks and Goal use the same pure workspace evaluator. Discovery does not broadcast command text or logs. `offerJobPermission` and `jobPermission` share the existing `pi.job-permission.v1` protocol between Permissions and the loop scheduler. The optional second argument `job_status` checks whether automatic results may include output.
+- `/tasks` lets the session owner expose list/claim/complete operations. The host resolves task names once via `access.share(names)`, scopes each access to stable internal identities and derives the actor from worker IPC. Session or branch changes revoke handles.
 
 These are coordination conventions between trusted local extensions, not authorization or isolation from other installed code.
 

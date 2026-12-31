@@ -154,10 +154,9 @@ test("/jobs opens the panel and /jobs <id> starts in its live log view", async t
 	const h = createHarness(t);
 	const dir = tempDir(t);
 	const toolCtx = h.context(dir);
-	toolCtx.setConfirm(() => true);
-	const started = await h.tool("monitor_start").execute("c1", { command: "printf 'panel-output\\n'" }, undefined, undefined, toolCtx.ctx);
+	const started = await h.tool("job_start").execute("c1", { command: "printf 'panel-output\\n'" }, undefined, undefined, toolCtx.ctx);
 	const id = started.details!.job!.id;
-	await h.tool("monitor_read").execute("c2", { id, wait_ms: 2_000 }, undefined, undefined, toolCtx.ctx);
+	await h.tool("job_status").execute("c2", { id, wait: true }, undefined, undefined, toolCtx.ctx);
 
 	const commands = h.command("jobs");
 	const panelCtx = h.context(dir);

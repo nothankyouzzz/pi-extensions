@@ -5,70 +5,54 @@ import { duration, money, tokens } from "@nothankyouzzz/pi-kit/format";
 import { failed, modelKey, type ModelIdentity, type Turn } from "./collector.ts";
 import { speed } from "./format.ts";
 import type { History } from "./history.ts";
+import { quantiles } from "./statistics.ts";
 
-function median(values: number[]): number {
-	if (!values.length) return 0;
-	values.sort((a, b) => a - b);
-	const middle = Math.floor(values.length / 2);
-	return values.length % 2 ? values[middle] : (values[middle - 1] + values[middle]) / 2;
+export function percentile(values: readonly number[], p: number) {
+	return quantiles(values)(p);
 }
 
-export function percentile(values: readonly number[], p: number): number | undefined {
-	if (!values.length) return undefined;
-	const sorted = [...values].sort((a, b) => a - b);
-	const position = (sorted.length - 1) * p;
-	const lower = Math.floor(position);
-	const upper = Math.ceil(position);
-	return sorted[lower] + (sorted[upper] - sorted[lower]) * (position - lower);
-}
-
-export function summarize(turns: readonly Turn[]) {
+function byModel(turns: readonly Turn[]) {
 	const groups = new Map<string, Turn[]>();
 	for (const turn of turns) {
-		if (failed(turn)) continue;
 		const key = modelKey(turn);
 		const group = groups.get(key);
 		if (group) group.push(turn);
 		else groups.set(key, [turn]);
 	}
-	return [...groups.values()].map(group => {
+	return [...groups.values()];
+}
+
+export function summarize(turns: readonly Turn[]) {
+	// Group only after filtering: order by first success, not first attempt.
+	return byModel(turns.filter(turn => !failed(turn))).map(group => {
 		const { provider, model } = group[0];
 		const decode = group.map(t => t.decodeTps).filter(v => v > 0);
 		return {
 			provider, model,
 			count: group.length,
-			ttft: median(group.map(t => t.ttftMs ?? 0).filter(v => v > 0)),
-			decode: median(decode),
+			ttft: percentile(group.map(t => t.ttftMs ?? 0).filter(v => v > 0), 0.5) ?? 0,
+			decode: percentile(decode, 0.5) ?? 0,
 			average: decode.length ? decode.reduce((a, b) => a + b) / decode.length : 0,
-			e2e: median(group.map(t => t.e2eTps).filter(v => v > 0)),
+			e2e: percentile(group.map(t => t.e2eTps).filter(v => v > 0), 0.5) ?? 0,
 			output: group.reduce((sum, t) => sum + t.outputTokens, 0),
 		};
 	});
 }
 
 export function summarizeReliability(turns: readonly Turn[]) {
-	const groups = new Map<string, Turn[]>();
-	for (const turn of turns) {
-		const key = modelKey(turn);
-		const group = groups.get(key);
-		if (group) group.push(turn);
-		else groups.set(key, [turn]);
-	}
-	return [...groups.values()].map(group => {
+	return byModel(turns).map(group => {
 		const { provider, model } = group[0];
-		const errors = group.filter(failed).length;
 		const successful = group.filter(turn => !failed(turn));
-		const ttft = successful.map(t => t.ttftMs).filter((v): v is number => v !== undefined && v > 0);
-		const total = successful.map(t => t.totalMs).filter(v => v > 0);
+		const errors = group.length - successful.length;
+		const ttft = quantiles(successful.map(t => t.ttftMs ?? 0).filter(v => v > 0));
+		const total = quantiles(successful.map(t => t.totalMs).filter(v => v > 0));
 		return {
 			provider, model,
 			samples: group.length,
 			failed: errors,
-			errorRate: group.length ? errors / group.length : 0,
-			ttftP50: percentile(ttft, 0.5),
-			ttftP95: percentile(ttft, 0.95),
-			totalP50: percentile(total, 0.5),
-			totalP95: percentile(total, 0.95),
+			errorRate: errors / group.length,
+			ttftP50: ttft(0.5), ttftP95: ttft(0.95),
+			totalP50: total(0.5), totalP95: total(0.95),
 		};
 	});
 }

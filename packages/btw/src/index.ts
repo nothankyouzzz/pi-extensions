@@ -1,6 +1,6 @@
 import { copyToClipboard, type ExtensionAPI, type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { offerSideEditor } from "@nothankyouzzz/pi-contracts/side";
-import { plainLine } from "@nothankyouzzz/pi-kit/extension";
+import { onBranchChange, plainLine } from "@nothankyouzzz/pi-kit/extension";
 import { btwKeys, chat, type SavedChat } from "./chat.ts";
 import { createThread, type Thread } from "./thread.ts";
 
@@ -30,7 +30,7 @@ export default function btw(pi: ExtensionAPI) {
 			return true;
 		});
 	});
-	pi.on("session_tree", reset);
+	onBranchChange(pi, reset);
 	pi.on("session_shutdown", () => { withdraw?.(); reset(); });
 
 	async function open(ctx: ExtensionCommandContext, args: string, draft?: string) {

@@ -1,7 +1,7 @@
 import { offerActivityPanel, watchActivity, type Activity } from "@nothankyouzzz/pi-contracts/activity";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, SessionEntry, Theme } from "@earendil-works/pi-coding-agent";
 import { wrapTextWithAnsi } from "@earendil-works/pi-tui";
-import { choices, offerSettings, offOn, showReport } from "@nothankyouzzz/pi-kit/extension";
+import { onBranchChange, choices, offerSettings, offOn, replayActivity, showReport } from "@nothankyouzzz/pi-kit/extension";
 import { visibleMessage } from "./history.ts";
 import { clipText, formatTime, sanitizeLine } from "./text.ts";
 
@@ -30,7 +30,17 @@ export interface RecapOptions {
  * an old answer or mistake an intermediate tool call for a final answer. */
 export function recap(entries: readonly SessionEntry[]) {
 	let request: Excerpt | undefined, reply: Excerpt | undefined;
-	let tools = 0, failures = 0, edits = 0;
+	let tools = 0, failures = 0, edits = 0, partial = false;
+	// In reverse order a direct result precedes the call with its dryRun flag.
+	const batches = new Set<string>();
+	// Count successful operations, not files. A preview is not a write.
+	function countEdit(name: string, args?: Record<string, unknown>) {
+		if (name === "edit" || name === "write") edits++;
+		if (name !== "workspace__edit") return;
+		if (!args) partial = true;
+		else if (args.dryRun === undefined || args.dryRun === false) edits++;
+		else if (args.dryRun !== true) partial = true;
+	}
 	for (let i = entries.length - 1; i >= 0; i--) {
 		const entry = entries[i];
 		if (entry.type !== "message") continue;
@@ -38,8 +48,24 @@ export function recap(entries: readonly SessionEntry[]) {
 		if (m.role === "toolResult") {
 			tools++;
 			if (m.isError) failures++;
-			else if (m.toolName === "edit" || m.toolName === "write") edits++;
+			else if (m.toolName === "workspace__edit") batches.add(m.toolCallId);
+			else countEdit(m.toolName);
+			// A failed script can still have completed writes. Nested calls
+			// aren't additional top-level results or additional tool errors.
+			if (m.nestedCalls) {
+				if (!m.nestedCalls.complete) partial = true;
+				for (const call of m.nestedCalls.calls) {
+					if (call.status === "ok") countEdit(call.name, call.arguments);
+				}
+			}
 			continue;
+		}
+		if (batches.size && m.role === "assistant") {
+			for (const part of m.content) {
+				if (part.type === "toolCall" && part.name === "workspace__edit" && batches.delete(part.id)) {
+					countEdit(part.name, part.arguments);
+				}
+			}
 		}
 		if (m.role !== "user" && (reply || m.role !== "assistant")) continue;
 		const visible = visibleMessage(m);
@@ -50,14 +76,16 @@ export function recap(entries: readonly SessionEntry[]) {
 		}
 		if (visible) reply = { id: entry.id, time, text: visible.text };
 	}
-	return { request, reply, tools, failures, edits };
+	return { request, reply, tools, failures, edits, ...(partial || batches.size ? { partial: true } : {}) };
 }
+
+const unresolved = (state: Activity["state"]) => state === "pending" || state === "waiting";
 
 /** Unresolved activity metadata only; never message, prompt or tool payloads. */
 export function openDecisions(activities: Iterable<Activity>): OpenDecision[] {
 	const result: OpenDecision[] = [];
 	for (const item of activities) {
-		if (item.state !== "waiting" && item.state !== "pending") continue;
+		if (!unresolved(item.state)) continue;
 		const label = sanitizeLine(item.label).trim();
 		if (!label) continue;
 		const detail = item.detail ? sanitizeLine(item.detail).trim() : "";
@@ -81,13 +109,13 @@ export function recapNotice(data: RecapData, decisions: number, why: "resume" | 
 	if (data.request || data.reply) parts.push("last question and reply available");
 	if (data.tools) parts.push(`${plural(data.tools, "tool result")}${data.failures ? ` (${plural(data.failures, "error")})` : ""}`);
 	else if (data.failures) parts.push(plural(data.failures, "error"));
-	if (data.edits) parts.push(`${plural(data.edits, "successful edit/write")}`);
+	if (data.edits || data.partial) parts.push(plural(data.edits, "successful edit/write") + (data.partial ? " (partial)" : ""));
 	if (decisions) parts.push(plural(decisions, "open decision"));
 	return `Recap after ${why}: ${parts.join(" · ") || "activity available"} · /recap`;
 }
 
 function summaryLine(data: RecapData, decisions: number) {
-	const base = `${data.tools} tool results · ${data.edits} successful edits/writes · ${data.failures} errors`;
+	const base = `${data.tools} tool results · ${data.edits} successful edits/writes${data.partial ? " (partial)" : ""} · ${data.failures} errors`;
 	return decisions ? `${base} · ${plural(decisions, "open decision")}` : base;
 }
 
@@ -108,7 +136,7 @@ export function registerRecap(pi: ExtensionAPI, options: RecapOptions = {}) {
 	function recordActivity(item: Activity) {
 		const key = item.source + "\0" + item.id;
 		activities.delete(key);
-		if (item.state !== "removed") activities.set(key, item);
+		if (unresolved(item.state)) activities.set(key, item);
 	}
 
 	function attach() {
@@ -126,7 +154,7 @@ export function registerRecap(pi: ExtensionAPI, options: RecapOptions = {}) {
 	function stateKey(ctx: RecapContext, data: RecapData, decisions: readonly OpenDecision[]) {
 		const manager = ctx.sessionManager;
 		return [manager.getSessionId(), manager.getLeafId() ?? "", data.request?.id ?? "", data.reply?.id ?? "",
-			data.tools, data.edits, data.failures,
+			data.tools, data.edits, data.partial, data.failures,
 			...decisions.map(item => `${item.source}:${item.id}:${item.state}:${item.label}:${item.detail ?? ""}`)].join("\0");
 	}
 
@@ -152,7 +180,7 @@ export function registerRecap(pi: ExtensionAPI, options: RecapOptions = {}) {
 			}
 			idleSince = undefined;
 			const { data, decisions } = snapshot(ctx);
-			const { request, reply, tools, edits, failures } = data;
+			const { request, reply, failures } = data;
 			const summary = summaryLine(data, decisions.length);
 			lastOfferedKey = stateKey(ctx, data, decisions);
 			if (!ctx.hasUI || ctx.mode !== "tui") {
@@ -206,9 +234,12 @@ export function registerRecap(pi: ExtensionAPI, options: RecapOptions = {}) {
 		if (event.reason === "resume" || event.reason === "startup") offer(ctx, "resume");
 	});
 	// A branch switch makes old activity and idle timing stale.
-	pi.on("session_tree", () => {
+	onBranchChange(pi, event => {
 		activities.clear();
 		idleSince = undefined;
+		// If Tasks restored first we just cleared its events. A later Tasks
+		// handler will publish normally; the snapshot is bound to this leaf.
+		if (event?.newLeafId !== undefined) replayActivity(pi, "tasks", event.newLeafId);
 	});
 	pi.on("session_shutdown", () => {
 		started = false;

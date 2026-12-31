@@ -16,7 +16,7 @@ test("worker processes get no tools, commands or handlers", t => {
 	assert.equal(h.activity.length, 0);
 });
 
-test("an approval for a different working directory cannot launch a job", async t => {
+test("/jobs start cannot launch in a different directory after confirmation", async t => {
 	const h = createHarness(t);
 	t.after(() => { h.emit("session_shutdown"); });
 	const original = tempDir(t), replacement = tempDir(t);
@@ -25,17 +25,13 @@ test("an approval for a different working directory cannot launch a job", async 
 	ui.setConfirm(() => { Object.assign(ctx, { cwd: replacement }); return true; });
 	await h.command("jobs").handler("start printf test", ctx);
 	assert.equal(h.activity.length, 0);
-	ui.setConfirm(() => { Object.assign(ui.ctx, { cwd: replacement }); return true; });
-	const result = await h.tool("monitor_start").execute("x", { command: "printf test" }, undefined, undefined, ui.ctx);
-	assert.equal(result.details?.reason, "cancelled");
-	assert.equal(h.activity.length, 0);
 });
 
-test("monitor_start requires a trusted live TUI and confirms the exact command and cwd", async t => {
+test("job_start runs the exact command and cwd only in a trusted live TUI", async t => {
 	const h = createHarness(t);
 	const dir = tempDir(t);
-	const start = h.tool("monitor_start");
-	const list = h.tool("monitor_list");
+	const start = h.tool("job_start");
+	const list = h.tool("job_status");
 
 	const outside = h.context(dir, { mode: "print", hasUI: false });
 	await assert.rejects(() => start.execute("c1", { command: "printf hi" }, undefined, undefined, outside.ctx), /interactive Pi TUI/);
@@ -56,36 +52,28 @@ test("monitor_start requires a trusted live TUI and confirms the exact command a
 	assert.deepEqual(cancelResult.details, { started: false, reason: "cancelled" });
 	assert.equal(cancelled.confirms.length, 0);
 
-	await assert.rejects(() => start.execute("c5", { command: "" }, undefined, undefined, cancelled.ctx), /monitor_start/);
-	await assert.rejects(() => start.execute("c6", { command: "x".repeat(4_097) }, undefined, undefined, cancelled.ctx), /monitor_start/);
+	await assert.rejects(() => start.execute("c5", { command: "" }, undefined, undefined, cancelled.ctx), /job_start/);
+	await assert.rejects(() => start.execute("c6", { command: "x".repeat(4_097) }, undefined, undefined, cancelled.ctx), /job_start/);
 
-	const denied = h.context(dir);
-	denied.setConfirm(() => false);
-	const command = "printf 'hello\\nTOP_SECRET_OUTPUT\\n'";
-	const deniedResult = await start.execute("c7", { command }, undefined, undefined, denied.ctx);
-	assert.deepEqual(deniedResult.details, { started: false, reason: "declined" });
-	assert.equal(denied.confirms.length, 1);
-	assert.equal(denied.confirms[0].title, "Start background job?");
-	assert.ok(denied.confirms[0].message.includes(command), "confirmation shows the exact command");
-	assert.ok(denied.confirms[0].message.includes(dir), "confirmation shows the exact cwd");
-	assert.equal(h.activity.length, 0);
-	const empty = await list.execute("c8", {}, undefined, undefined, denied.ctx);
+	for (const command of ["printf a\rprintf b", "printf a\u202eb"]) {
+		await assert.rejects(() => start.execute("invalid", { command }, undefined, undefined, cancelled.ctx), /control or bidirectional/i);
+	}
+	const empty = await list.execute("c8", {}, undefined, undefined, cancelled.ctx);
 	assert.match(text(empty), /No background jobs/);
 
 	const live = h.context(dir);
+	const command = "printf 'hello\\nTOP_SECRET_OUTPUT\\n'";
 	const started = await start.execute("c9", { command }, undefined, undefined, live.ctx);
 	const details = started.details!;
 	assert.equal(details.started, true);
 	const id = details.job!.id;
 	assert.equal(details.job!.cwd, dir);
-	assert.equal(live.confirms.length, 1);
-	assert.equal(live.confirms[0].title, "Start background job?");
-	assert.ok(live.confirms[0].message.includes(command));
-	assert.ok(live.confirms[0].message.includes(dir));
+	assert.equal(details.job!.command, command);
+	assert.equal(live.confirms.length, 0);
 	assert.match(text(started), new RegExp(`Started background job ${id}`));
 	assert.deepEqual(h.activity.map(event => [event.source, event.id, event.state]), [["jobs", id, "running"]]);
 
-	const read = await h.tool("monitor_read").execute("c10", { id, wait_ms: 2_000 }, undefined, undefined, live.ctx);
+	const read = await h.tool("job_status").execute("c10", { id, wait: true }, undefined, undefined, live.ctx);
 	assert.equal(read.details!.job.status, "done");
 	assert.equal(read.details!.job.exitCode, 0);
 	const readText = text(read);
@@ -97,7 +85,7 @@ test("monitor_start requires a trusted live TUI and confirms the exact command a
 	assert.equal(listed.details!.jobs[0].status, "done");
 	assert.match(text(listed), new RegExp(id));
 
-	assert.equal(h.messages.length, 0, "job completion never messages or wakes the model");
+	assert.equal(h.messages.length, 0, "direct read consumes completion without waking the model");
 	const activityText = JSON.stringify(h.activity);
 	assert.doesNotMatch(activityText, /TOP_SECRET_OUTPUT|printf|hello|SECRET/);
 	assert.doesNotMatch(activityText, new RegExp(dir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
@@ -106,52 +94,51 @@ test("monitor_start requires a trusted live TUI and confirms the exact command a
 	assert.match(doneEvent.label, /^Background job /);
 });
 
-test("monitor_read waits, clips output, cancels waits without killing and rejects bad input", async t => {
+test("job_status waits, clips output, cancels waits without killing and rejects bad input", async t => {
 	const h = createHarness(t);
 	const dir = tempDir(t);
 	const ctx = h.context(dir);
-	const start = h.tool("monitor_start");
-	const read = h.tool("monitor_read");
+	const start = h.tool("job_start");
+	const read = h.tool("job_status");
 
 	const long = await start.execute("c1", { command: "sleep 30" }, undefined, undefined, ctx.ctx);
 	const longId = long.details!.job!.id;
-	const timed = await read.execute("c2", { id: longId, wait_ms: 60 }, undefined, undefined, ctx.ctx);
+	const timed = await read.execute("c2", { id: longId, wait: false }, undefined, undefined, ctx.ctx);
 	assert.equal(timed.details!.job.status, "running");
-	assert.match(text(timed), /Still running after 60ms/);
+	assert.match(text(timed), /running/);
 
 	const controller = new AbortController();
 	setTimeout(() => controller.abort(), 20);
 	const begun = Date.now();
-	const interrupted = await read.execute("c3", { id: longId, wait_ms: 1_000 }, controller.signal, undefined, ctx.ctx);
+	const interrupted = await read.execute("c3", { id: longId, wait: true }, controller.signal, undefined, ctx.ctx);
 	assert.ok(Date.now() - begun < 500, "abort ended the wait early");
 	assert.equal(interrupted.details!.job.status, "running");
 	assert.match(text(interrupted), /Wait cancelled; the job is still running/);
-	assert.equal((await h.tool("monitor_list").execute("c6", {}, undefined, undefined, ctx.ctx)).details!.jobs[0].status, "running");
+	assert.equal((await h.tool("job_status").execute("c6", {}, undefined, undefined, ctx.ctx)).details!.jobs[0].status, "running");
 
 	const short = await start.execute("c7", { command: "printf '1\\n2\\n3\\n4\\n5\\n'" }, undefined, undefined, ctx.ctx);
 	const shortId = short.details!.job!.id;
-	const clipped = await read.execute("c8", { id: shortId, wait_ms: 2_000, max_lines: 2 }, undefined, undefined, ctx.ctx);
+	const clipped = await read.execute("c8", { id: shortId, wait: true, lines: 2 }, undefined, undefined, ctx.ctx);
 	assert.equal(clipped.details!.job.status, "done");
 	assert.equal(clipped.details!.omitted_lines, 3);
 	assert.equal(clipped.details!.truncated, true);
 	assert.match(text(clipped), /\[3 earlier lines omitted\]\n4\n5$/);
 
 	await assert.rejects(() => read.execute("c9", { id: "missing" }, undefined, undefined, ctx.ctx), /Unknown job id/);
-	await assert.rejects(() => read.execute("c10", { id: longId, max_lines: 0 }, undefined, undefined, ctx.ctx), /monitor_read/);
-	await assert.rejects(() => read.execute("c11", { id: longId, wait_ms: 30_001 }, undefined, undefined, ctx.ctx), /monitor_read/);
+	await assert.rejects(() => read.execute("c10", { id: longId, lines: 0 }, undefined, undefined, ctx.ctx), /job_status/);
+	await assert.rejects(() => read.execute("c11", { id: longId, wait: 2 }, undefined, undefined, ctx.ctx), /job_status/);
 
-	ctx.setConfirm(() => true);
-	const stopped = await h.tool("monitor_stop").execute("c12", { id: longId }, undefined, undefined, ctx.ctx);
+	const stopped = await h.tool("job_stop").execute("c12", { id: longId }, undefined, undefined, ctx.ctx);
 	assert.equal(stopped.details!.stopped, true);
 	assert.equal(h.messages.length, 0);
 });
 
-test("monitor_stop and /jobs stop require user confirmation, kill the tree and report status", async t => {
+test("job_stop respects cancellation; /jobs stop still confirms before killing the tree", async t => {
 	const h = createHarness(t);
 	const dir = tempDir(t);
 	const ctx = h.context(dir);
-	const start = h.tool("monitor_start");
-	const stop = h.tool("monitor_stop");
+	const start = h.tool("job_start");
+	const stop = h.tool("job_stop");
 	const jobs = h.command("jobs");
 
 	const command = "sleep 30";
@@ -161,33 +148,31 @@ test("monitor_stop and /jobs stop require user confirmation, kill the tree and r
 	await sleep(30);
 	assert.ok(processAlive(pid));
 
-	ctx.setConfirm(() => false);
-	const declined = await stop.execute("c2", { id }, undefined, undefined, ctx.ctx);
-	assert.deepEqual({ stopped: declined.details!.stopped, reason: declined.details!.reason }, { stopped: false, reason: "declined" });
-	assert.equal(declined.details!.job!.status, "running");
-	const stopConfirm = ctx.confirms.at(-1)!;
-	assert.equal(stopConfirm.title, `Stop background job ${id}?`);
-	assert.ok(stopConfirm.message.includes(command));
-	assert.ok(stopConfirm.message.includes(dir));
-	assert.equal((await h.tool("monitor_list").execute("c3", {}, undefined, undefined, ctx.ctx)).details!.jobs[0].status, "running");
-
-	ctx.setConfirm(() => true);
+	const cancelled = await stop.execute("c2", { id }, AbortSignal.abort(), undefined, ctx.ctx);
+	assert.equal(cancelled.details!.reason, "cancelled");
+	assert.equal((await h.tool("job_status").execute("c3", {}, undefined, undefined, ctx.ctx)).details!.jobs[0].status, "running");
 	const stopped = await stop.execute("c4", { id }, undefined, undefined, ctx.ctx);
+	assert.equal(ctx.confirms.length, 0);
 	assert.equal(stopped.details!.stopped, true);
 	assert.equal(stopped.details!.job!.status, "stopped");
+	assert.equal(stopped.details!.job!.stopReason, "tool");
+	const readBack = await h.tool("job_status").execute("after-stop", { id }, undefined, undefined, ctx.ctx);
+	assert.doesNotMatch(text(readBack), /session ended/);
 	assert.match(text(stopped), new RegExp(`Stopped background job ${id}`));
 	await waitUntil(() => !processAlive(pid), "stopped process to exit");
 	assert.equal(h.activity.at(-1)!.state, "removed");
 	assert.doesNotMatch(JSON.stringify(h.activity), /sleep 30/);
 
-	// The slash command confirms too, and declines without stopping.
+	// The slash command has no tool_call preflight.
 	const second = await start.execute("c5", { command }, undefined, undefined, ctx.ctx);
 	const secondId = second.details!.job!.id;
 	const secondPid = second.details!.job!.pid!;
 	ctx.setConfirm(() => false);
 	await jobs.handler(`stop ${secondId}`, commandContext(ctx.ctx));
 	assert.match(ctx.notices.at(-1)!.text, /was not stopped/);
-	const afterDecline = await h.tool("monitor_list").execute("c6", {}, undefined, undefined, ctx.ctx);
+	assert.ok(ctx.confirms.at(-1)!.message.includes(command));
+	assert.ok(ctx.confirms.at(-1)!.message.includes(dir));
+	const afterDecline = await h.tool("job_status").execute("c6", {}, undefined, undefined, ctx.ctx);
 	assert.equal(afterDecline.details!.jobs.find((job: { id: string }) => job.id === secondId)!.status, "running");
 
 	ctx.setConfirm(() => true);
@@ -201,9 +186,8 @@ test("session tree, reload and shutdown clear jobs and stop processes", async t 
 	const h = createHarness(t);
 	const dir = tempDir(t);
 	const ctx = h.context(dir);
-	const start = h.tool("monitor_start");
-	const list = h.tool("monitor_list");
-	ctx.setConfirm(() => true);
+	const start = h.tool("job_start");
+	const list = h.tool("job_status");
 
 	for (const event of ["session_tree", "session_shutdown"] as const) {
 		const started = await start.execute("c", { command: "sleep 30" }, undefined, undefined, ctx.ctx);
@@ -223,7 +207,7 @@ test("session tree, reload and shutdown clear jobs and stop processes", async t 
 	// session_start also clears anything left over from a finished job.
 
 	const doneJob = await start.execute("c", { command: "true" }, undefined, undefined, ctx.ctx);
-	await h.tool("monitor_read").execute("c", { id: doneJob.details!.job!.id, wait_ms: 2_000 }, undefined, undefined, ctx.ctx);
+	await h.tool("job_status").execute("c", { id: doneJob.details!.job!.id, wait: true }, undefined, undefined, ctx.ctx);
 	h.emit("session_start", {});
 	assert.match(text(await list.execute("c", {}, undefined, undefined, ctx.ctx)), /No background jobs/);
 	assert.ok(h.activity.some(event => event.id === doneJob.details!.job!.id && event.state === "removed" && event.detail === "session ended"));
@@ -236,10 +220,9 @@ test("/jobs outside the TUI notifies the list, refuses stop and explains usage",
 	const tui = h.context(dir);
 	const rpc = h.context(dir, { mode: "rpc", hasUI: true });
 	const jobs = h.command("jobs");
-	tui.setConfirm(() => true);
-	const started = await h.tool("monitor_start").execute("c1", { command: "printf 'hi\\n'" }, undefined, undefined, tui.ctx);
+	const started = await h.tool("job_start").execute("c1", { command: "printf 'hi\\n'" }, undefined, undefined, tui.ctx);
 	const id = started.details!.job!.id;
-	await h.tool("monitor_read").execute("c2", { id, wait_ms: 2_000 }, undefined, undefined, tui.ctx);
+	await h.tool("job_status").execute("c2", { id, wait: true }, undefined, undefined, tui.ctx);
 
 	await jobs.handler("", commandContext(rpc.ctx));
 	assert.match(rpc.notices.at(-1)!.text, new RegExp(`${id} done`));
@@ -263,18 +246,17 @@ test("tool renderers stay inside narrow terminals and show sanitized summaries",
 	const h = createHarness(t);
 	const dir = tempDir(t);
 	const ctx = h.context(dir);
-	ctx.setConfirm(() => true);
-	const started = await h.tool("monitor_start").execute("c1", { command: "printf 'render-secret\\n'" }, undefined, undefined, ctx.ctx);
+	const started = await h.tool("job_start").execute("c1", { command: "printf 'render-secret\\n'" }, undefined, undefined, ctx.ctx);
 	const id = started.details!.job!.id;
-	const read = await h.tool("monitor_read").execute("c2", { id, wait_ms: 2_000 }, undefined, undefined, ctx.ctx);
-	const listed = await h.tool("monitor_list").execute("c3", {}, undefined, undefined, ctx.ctx);
-	const stopped = await h.tool("monitor_stop").execute("c4", { id }, undefined, undefined, ctx.ctx);
+	const read = await h.tool("job_status").execute("c2", { id, wait: true }, undefined, undefined, ctx.ctx);
+	const listed = await h.tool("job_status").execute("c3", {}, undefined, undefined, ctx.ctx);
+	const stopped = await h.tool("job_stop").execute("c4", { id }, undefined, undefined, ctx.ctx);
 
 	const cases: [string, unknown, unknown, { expanded: boolean; isPartial: boolean }][] = [
-		["monitor_start", { command: "printf '\x1b[31mred\x1b[0m\\n'" }, started, { expanded: false, isPartial: false }],
-		["monitor_list", {}, listed, { expanded: false, isPartial: false }],
-		["monitor_read", { id, wait_ms: 2_000 }, read, { expanded: true, isPartial: false }],
-		["monitor_stop", { id }, stopped, { expanded: false, isPartial: false }],
+		["job_start", { command: "printf '\x1b[31mred\x1b[0m\\n'" }, started, { expanded: false, isPartial: false }],
+		["job_status", {}, listed, { expanded: false, isPartial: false }],
+		["job_status", { id, wait: true }, read, { expanded: true, isPartial: false }],
+		["job_stop", { id }, stopped, { expanded: false, isPartial: false }],
 	];
 	for (const [name, args, result, options] of cases) {
 		const tool = h.tool(name);
@@ -319,7 +301,7 @@ test("/jobs start requires trust, a live TUI and safe exact commands", async t =
 	tui.setConfirm(() => false);
 	await jobs.handler("start printf hi", commandContext(tui.ctx));
 	assert.match(tui.notices.at(-1)!.text, /declined/);
-	let listed = await h.tool("monitor_list").execute("l1", {}, undefined, undefined, tui.ctx);
+	let listed = await h.tool("job_status").execute("l1", {}, undefined, undefined, tui.ctx);
 	assert.equal(listed.details!.jobs.length, 0);
 
 	tui.setConfirm(() => true);
@@ -330,20 +312,20 @@ test("/jobs start requires trust, a live TUI and safe exact commands", async t =
 	assert.ok(confirm.message.includes(command), "confirmation shows the exact command");
 	assert.ok(confirm.message.includes(dir), "confirmation shows the exact cwd");
 	assert.match(tui.notices.at(-1)!.text, /Started background job j\d+/);
-	listed = await h.tool("monitor_list").execute("l2", {}, undefined, undefined, tui.ctx);
+	listed = await h.tool("job_status").execute("l2", {}, undefined, undefined, tui.ctx);
 	assert.equal(listed.details!.jobs.length, 1);
 	assert.equal(listed.details!.jobs[0].command, command);
 	const id = listed.details!.jobs[0].id;
-	const read = await h.tool("monitor_read").execute("r1", { id, wait_ms: 2_000 }, undefined, undefined, tui.ctx);
+	const read = await h.tool("job_status").execute("r1", { id, wait: true }, undefined, undefined, tui.ctx);
 	assert.match(text(read), /panel-ok/);
 
 	const multiline = "printf 'one\\n'\nprintf 'two\\n'";
 	await jobs.handler(`start ${multiline}`, commandContext(tui.ctx));
 	assert.ok(tui.confirms.at(-1)!.message.includes(multiline));
-	listed = await h.tool("monitor_list").execute("l3", {}, undefined, undefined, tui.ctx);
+	listed = await h.tool("job_status").execute("l3", {}, undefined, undefined, tui.ctx);
 	const multiJob = listed.details!.jobs.find((job: { command: string }) => job.command === multiline);
 	assert.ok(multiJob);
-	const multiRead = await h.tool("monitor_read").execute("r2", { id: multiJob.id, wait_ms: 2_000 }, undefined, undefined, tui.ctx);
+	const multiRead = await h.tool("job_status").execute("r2", { id: multiJob.id, wait: true }, undefined, undefined, tui.ctx);
 	assert.match(text(multiRead), /one\ntwo/);
 });
 
@@ -353,30 +335,15 @@ test("reset during a pending start confirmation never spawns a job", async t => 
 	const ctx = h.context(dir);
 	const jobs = h.command("jobs");
 
-	let resolveTool!: (value: boolean) => void;
-	ctx.setConfirm(() => new Promise<boolean>(resolve => { resolveTool = resolve; }));
-	const toolStart = h.tool("monitor_start").execute("c1", { command: "printf unsafe-tool" }, undefined, undefined, ctx.ctx);
-	await waitUntil(() => ctx.confirms.length === 1, "tool confirmation");
-	h.emit("session_tree", {}, ctx.ctx);
-	resolveTool(true);
-	const result = await toolStart;
-	assert.equal(result.details!.started, false);
-	assert.equal(result.details!.reason, "cancelled");
-	assert.match(text(result), /session changed/);
-	let listed = await h.tool("monitor_list").execute("c2", {}, undefined, undefined, ctx.ctx);
-	assert.match(text(listed), /No background jobs/);
-	assert.equal(h.activity.length, 0);
-	assert.equal(ctx.statusCalls.length, 0);
-
 	let resolveCommand!: (value: boolean) => void;
 	ctx.setConfirm(() => new Promise<boolean>(resolve => { resolveCommand = resolve; }));
 	const commandStart = jobs.handler("start printf unsafe-human", commandContext(ctx.ctx));
-	await waitUntil(() => ctx.confirms.length === 2, "command confirmation");
+	await waitUntil(() => ctx.confirms.length === 1, "command confirmation");
 	h.emit("session_tree", {}, ctx.ctx);
 	resolveCommand(true);
 	await commandStart;
 	assert.match(ctx.notices.at(-1)!.text, /session changed/);
-	listed = await h.tool("monitor_list").execute("c3", {}, undefined, undefined, ctx.ctx);
+	const listed = await h.tool("job_status").execute("c3", {}, undefined, undefined, ctx.ctx);
 	assert.match(text(listed), /No background jobs/);
 	assert.equal(h.activity.length, 0);
 	assert.equal(ctx.statusCalls.length, 0);
@@ -386,9 +353,8 @@ test("statusline jobs follows TUI running-count transitions only and clears on r
 	const h = createHarness(t);
 	const dir = tempDir(t);
 	const tui = h.context(dir);
-	tui.setConfirm(() => true);
-	const start = h.tool("monitor_start");
-	const stop = h.tool("monitor_stop");
+	const start = h.tool("job_start");
+	const stop = h.tool("job_stop");
 
 	const one = await start.execute("s1", { command: "sleep 30" }, undefined, undefined, tui.ctx);
 	const two = await start.execute("s2", { command: "sleep 30" }, undefined, undefined, tui.ctx);
@@ -398,8 +364,8 @@ test("statusline jobs follows TUI running-count transitions only and clears on r
 		["statusline:jobs", "jobs 2"],
 	]);
 
-	await h.tool("monitor_list").execute("l1", {}, undefined, undefined, tui.ctx);
-	await h.tool("monitor_read").execute("r1", { id: two.details!.job!.id, wait_ms: 0 }, undefined, undefined, tui.ctx);
+	await h.tool("job_status").execute("l1", {}, undefined, undefined, tui.ctx);
+	await h.tool("job_status").execute("r1", { id: two.details!.job!.id, wait: false }, undefined, undefined, tui.ctx);
 	assert.equal(tui.statusCalls.length, 2, "list and read do not publish status");
 
 	await stop.execute("s3", { id: two.details!.job!.id }, undefined, undefined, tui.ctx);
@@ -436,41 +402,38 @@ test("statusline jobs is never published for non-TUI sessions or tool contexts",
 	const rpc = h.context(dir, { mode: "rpc", hasUI: true });
 	h.emit("session_start", {}, rpc.ctx);
 	await h.command("jobs").handler("", commandContext(rpc.ctx));
-	await assert.rejects(() => h.tool("monitor_start").execute("c1", { command: "printf hi" }, undefined, undefined, rpc.ctx), /interactive Pi TUI/);
+	await assert.rejects(() => h.tool("job_start").execute("c1", { command: "printf hi" }, undefined, undefined, rpc.ctx), /interactive Pi TUI/);
 	h.emit("session_tree", {}, rpc.ctx);
 	h.emit("session_shutdown", {}, rpc.ctx);
 	assert.equal(rpc.statusCalls.length, 0);
 
 	const tui = h.context(dir);
-	tui.setConfirm(() => true);
-	const started = await h.tool("monitor_start").execute("c2", { command: "sleep 0.08; printf ok" }, undefined, undefined, tui.ctx);
+	const started = await h.tool("job_start").execute("c2", { command: "sleep 0.08; printf ok" }, undefined, undefined, tui.ctx);
 	assert.equal(tui.statuses.get("statusline:jobs"), "jobs 1");
-	const read = await h.tool("monitor_read").execute("c3", { id: started.details!.job!.id, wait_ms: 2_000 }, undefined, undefined, rpc.ctx);
+	const read = await h.tool("job_status").execute("c3", { id: started.details!.job!.id, wait: true }, undefined, undefined, rpc.ctx);
 	assert.match(text(read), /ok/);
 	assert.equal(rpc.statusCalls.length, 0);
 	assert.equal(tui.statuses.get("statusline:jobs"), undefined);
 	assert.deepEqual(tui.statusCalls.map(call => call.value), ["jobs 1", undefined]);
 });
 
-test("reset during a pending stop confirmation leaves the old branch alone", async t => {
+test("reset during a pending /jobs stop confirmation leaves the old branch alone", async t => {
 	const h = createHarness(t);
 	const dir = tempDir(t);
 	const ctx = h.context(dir);
-	ctx.setConfirm(() => true);
-	const started = await h.tool("monitor_start").execute("c1", { command: "sleep 30" }, undefined, undefined, ctx.ctx);
+	const started = await h.tool("job_start").execute("c1", { command: "sleep 30" }, undefined, undefined, ctx.ctx);
 	const id = started.details!.job!.id;
 	const pid = started.details!.job!.pid!;
 	let resolveStop!: (value: boolean) => void;
 	ctx.setConfirm(() => new Promise<boolean>(resolve => { resolveStop = resolve; }));
-	const pending = h.tool("monitor_stop").execute("c2", { id }, undefined, undefined, ctx.ctx);
-	await waitUntil(() => ctx.confirms.length === 2, "stop confirmation");
+	const pending = h.command("jobs").handler(`stop ${id}`, commandContext(ctx.ctx));
+	await waitUntil(() => ctx.confirms.length === 1, "stop confirmation");
 	h.emit("session_tree", {}, ctx.ctx);
 	resolveStop(true);
-	const result = await pending;
-	assert.equal(result.details!.stopped, false);
-	assert.match(text(result), /session changed/);
+	await pending;
+	assert.match(ctx.notices.at(-1)!.text, /session changed/);
 	await waitUntil(() => !processAlive(pid), "reset process");
 	assert.equal(h.activity.filter(event => event.id === id && event.state === "removed").length, 1);
-	const listed = await h.tool("monitor_list").execute("c3", {}, undefined, undefined, ctx.ctx);
+	const listed = await h.tool("job_status").execute("c3", {}, undefined, undefined, ctx.ctx);
 	assert.match(text(listed), /No background jobs/);
 });

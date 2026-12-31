@@ -1,9 +1,9 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import {
-	matchesKey, stripTerminalSequences, truncateToWidth, wrapTextWithAnsi,
+	matchesKey, truncateToWidth, wrapTextWithAnsi,
 	type Component, type KeybindingsManager, type TuiMouseEvent,
 } from "@earendil-works/pi-tui";
-import { cell, navStep, navigation, panel, quitPanel, viewport } from "@nothankyouzzz/pi-kit/extension";
+import { cell, navStep, navigation, panel, previewSnippet, quitPanel, textPreview, viewport } from "@nothankyouzzz/pi-kit/extension";
 import type { MemoryItem, MemoryKind, MemoryScope } from "./store.ts";
 
 export interface MemoryBrowserAction {
@@ -30,38 +30,19 @@ export type MemoryBrowserComponent = Component & { close(): void; dispose(): voi
 
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
 
-// Display-only copy: no terminal controls, bidi overrides or tabs.
-const safe = (text: string) => stripTerminalSequences(text)
-	.replace(/\r\n?/g, "\n").replace(/\t/g, "  ")
-	.replace(/[\p{Bidi_Control}\u2028\u2029]/gu, "").replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "");
-const snippet = (text: string) => safe(text).replace(/\s+/g, " ").trim();
-
 export function createMemoryBrowser(groups: MemoryBrowserGroups, initialScope: MemoryScope, controls: MemoryBrowserControls): MemoryBrowserComponent {
 	const { theme, keys } = controls;
 	let scope: MemoryScope = initialScope;
-	let selected = 0, expanded = false, previewOffset = 0, previewPage = 1, listPage = 1, innerWidth = 80;
+	let selected = 0, expanded = false, listPage = 1;
 	let closed = false, framed = false;
-	let cache: { id: string; width: number; lines: string[] } | undefined;
+	const preview = textPreview<MemoryItem>(theme, item => `Source · session ${item.source.sessionId} · entry ${item.source.entryId ?? "none"}`);
 	let hit: { count: number; start: number } | undefined;
 
 	const items = () => groups[scope];
 	const clampSelection = () => { const list = items(); selected = list.length ? clamp(selected, 0, list.length - 1) : 0; };
 	const refresh = () => { if (!closed) controls.redraw(); };
 	const finish = (result?: MemoryBrowserAction) => { if (!closed) { closed = true; controls.close(result); } };
-	const resetPreview = () => { previewOffset = 0; cache = undefined; };
-	const reset = () => { selected = 0; expanded = false; resetPreview(); };
-
-	function previewLines(item: MemoryItem, width: number) {
-		if (cache?.id === item.id && cache.width === width) return cache.lines;
-		const lines = wrapTextWithAnsi(safe(`Source · session ${item.source.sessionId} · entry ${item.source.entryId ?? "none"}`), Math.max(1, width));
-		lines.push("");
-		for (const line of safe(item.text).split("\n")) {
-			if (!line) lines.push("");
-			else lines.push(...wrapTextWithAnsi(line, Math.max(1, width)));
-		}
-		cache = { id: item.id, width, lines };
-		return lines;
-	}
+	const reset = () => { selected = 0; expanded = false; preview.reset(); };
 
 	function move(delta: number) {
 		const list = items();
@@ -69,17 +50,13 @@ export function createMemoryBrowser(groups: MemoryBrowserGroups, initialScope: M
 		const next = clamp(selected + delta, 0, list.length - 1);
 		if (next === selected) return;
 		selected = next;
-		resetPreview();
+		preview.reset();
 		refresh();
 	}
 
 	function scroll(delta: number) {
 		const item = items()[selected];
-		if (!item || !delta) return;
-		const max = Math.max(0, previewLines(item, innerWidth).length - Math.max(1, previewPage));
-		const next = clamp(previewOffset + delta, 0, max);
-		if (next === previewOffset) return;
-		previewOffset = next;
+		if (!item || !delta || !preview.scroll(item, delta)) return;
 		refresh();
 	}
 
@@ -90,7 +67,7 @@ export function createMemoryBrowser(groups: MemoryBrowserGroups, initialScope: M
 	}
 
 	function row(item: MemoryItem, active: boolean, width: number) {
-		const text = snippet(item.text) || "(blank)";
+		const text = previewSnippet(item.text);
 		const prefix = theme.fg(active ? "accent" : "dim", active ? "› " : "  ");
 		if (width <= 2) return theme.fg(active ? "accent" : "dim", truncateToWidth(text, Math.max(1, width), "…"));
 		const tag = item.kind === "proposal" ? "pending" : "note";
@@ -126,12 +103,7 @@ export function createMemoryBrowser(groups: MemoryBrowserGroups, initialScope: M
 			return rows.slice(0, capacity);
 		}
 		const item = list[selected];
-		const pushPreview = (lineCount: number) => {
-			const lines = previewLines(item, width);
-			previewPage = Math.max(1, lineCount);
-			previewOffset = clamp(previewOffset, 0, Math.max(0, lines.length - lineCount));
-			for (const line of lines.slice(previewOffset, previewOffset + lineCount)) rows.push(line ? theme.fg("text", cell(line, width)) : "");
-		};
+		const pushPreview = (lineCount: number) => rows.push(...preview.rows(item, width, lineCount));
 		if (expanded) {
 			rows.push(header(item, width));
 			pushPreview(Math.max(0, capacity - 1));
@@ -153,8 +125,8 @@ export function createMemoryBrowser(groups: MemoryBrowserGroups, initialScope: M
 	}
 
 	const component: MemoryBrowserComponent = {
-		invalidate() { resetPreview(); },
-		dispose() { closed = true; resetPreview(); },
+		invalidate() { preview.reset(); },
+		dispose() { closed = true; preview.reset(); },
 		close() { finish(); },
 		handleInput(data: string) {
 			if (closed) return;
@@ -162,7 +134,7 @@ export function createMemoryBrowser(groups: MemoryBrowserGroups, initialScope: M
 			if (keys.matches(data, "tui.select.cancel")) {
 				if (!expanded) return finish();
 				expanded = false;
-				resetPreview();
+				preview.reset();
 				return refresh();
 			}
 			if (matchesKey(data, "tab")) {
@@ -174,7 +146,7 @@ export function createMemoryBrowser(groups: MemoryBrowserGroups, initialScope: M
 			if (matchesKey(data, "space")) {
 				if (!item) return;
 				expanded = !expanded;
-				resetPreview();
+				preview.reset();
 				return refresh();
 			}
 			if (item) {
@@ -187,15 +159,11 @@ export function createMemoryBrowser(groups: MemoryBrowserGroups, initialScope: M
 				if (matchesKey(data, "s") && item.kind === "proposal") return act("scope");
 				if (matchesKey(data, "e")) return act("edit");
 				if (matchesKey(data, "delete") || matchesKey(data, "d")) return act("delete");
-				if (matchesKey(data, "home")) {
-					if (!expanded) return move(-items().length);
-					previewOffset = 0;
-					return refresh();
-				}
+				if (matchesKey(data, "home")) return expanded ? scroll(-Infinity) : move(-items().length);
 				if (matchesKey(data, "end")) return expanded ? scroll(Infinity) : move(items().length);
 				const nav = navigation(data, keys);
 				if (!nav || nav === "cancel" || nav === "confirm") return;
-				const step = navStep(nav, expanded ? previewPage : listPage);
+				const step = navStep(nav, expanded ? preview.page : listPage);
 				if (expanded) scroll(step);
 				else move(step);
 			}
@@ -214,7 +182,7 @@ export function createMemoryBrowser(groups: MemoryBrowserGroups, initialScope: M
 			const offset = event.y - (framed ? 1 : 0);
 			if (offset < 0 || offset >= hit.count) return;
 			selected = hit.start + offset;
-			resetPreview();
+			preview.reset();
 			refresh();
 			return { handled: true };
 		},
@@ -225,7 +193,6 @@ export function createMemoryBrowser(groups: MemoryBrowserGroups, initialScope: M
 			const inner = framed ? width - 4 : width;
 			const capacity = framed ? height - 3 : height;
 			if (inner < 1 || capacity < 1) return [];
-			innerWidth = inner;
 			const rows = body(inner, capacity).slice(0, capacity);
 			if (!framed) return rows.map(line => truncateToWidth(line, width, "…"));
 			const list = items();

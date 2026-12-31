@@ -71,7 +71,7 @@ test("landed selectedContext quotes visible text and rejects non-visible selecti
 
 test("omitted context_ids keeps the original prompt and does not touch the accessor", async () => {
 	let calls = 0;
-	const { team, pool, tasks } = capture({ context() { calls++; return "unused"; } });
+	const { team, tasks } = capture({ context() { calls++; return "unused"; } });
 	await team.request(invoke, { ...task, prompt: "Check the docs." });
 	assert.equal(calls, 0);
 	assert.deepEqual(tasks, ["Check the docs."]);

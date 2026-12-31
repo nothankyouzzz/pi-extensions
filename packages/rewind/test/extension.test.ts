@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { harness, tempWorkspace } from "./helpers.ts";
+import { harness } from "./helpers.ts";
 
 test("capture is off by default, requires trust, registers no tools and stops on off", async t => {
 	const h = harness(t, { trusted: false });
 	writeFileSync(join(h.dir, "a.txt"), "a\n");
 	assert.equal(h.tools.size, 0);
 
+	assert.equal(h.handlers.has("turn_end"), false);
 	await h.edit("a.txt", "a", "b", { turn: 1 });
 	await h.run("on");
 	assert.match(h.notices.at(-1)!.text, /Trust this project/);
@@ -17,6 +18,7 @@ test("capture is off by default, requires trust, registers no tools and stops on
 	h.setTrusted(true);
 	await h.run("on");
 	assert.match(h.notices.at(-1)!.text, /^Rewind on/);
+	assert.equal(h.handlers.get("turn_end")?.length, 1);
 	assert.equal(h.statuses.get("rewind"), "Rewind: on · 0");
 
 	await h.edit("a.txt", "b", "c", { turn: 2 });
@@ -28,6 +30,7 @@ test("capture is off by default, requires trust, registers no tools and stops on
 	await h.run("off");
 	assert.equal(h.statuses.get("rewind"), undefined);
 	assert.match(h.notices.at(-1)!.text, /existing change remain available/);
+	assert.equal(h.handlers.get("turn_end")?.length, 0);
 	await h.edit("a.txt", "c", "d", { turn: 3 });
 	await h.run("list");
 	assert.match(h.notices.at(-1)!.text, /Rewind is off · 1 earlier change available for review/);

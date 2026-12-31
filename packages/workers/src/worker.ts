@@ -1,4 +1,4 @@
-import { isAbsolute } from "node:path";
+import { dirname, isAbsolute } from "node:path";
 import { plain, Transcript } from "./transcript.ts";
 import { modelParts, Rpc, systemFile } from "./rpc.ts";
 import { type PoolOptions, type WorkerInfo, type WorkerOptions, record } from "./types.ts";
@@ -11,9 +11,12 @@ interface Run {
 	starts: number;
 	settled: boolean;
 	failure?: string;
+	/** While a reply streams, only preview readers need its partial text. */
+	draft?: string;
 }
 
 const textLimit = 32_000;
+const replayHint = " Check whether this provider supports the saved history, including encrypted reasoning and checkpoints.";
 
 export class Worker {
 	readonly transcript?: Transcript;
@@ -31,6 +34,7 @@ export class Worker {
 		this.pool = pool;
 		if (pool.capturePreview) this.transcript = new Transcript();
 		this.options = { ...options, tools: [...options.tools], env: { ...options.env } };
+		if (this.options.speed === "standard") this.options.speed = undefined;
 		this.publish = publish;
 		this.info = { id: options.id, cwd: options.cwd, model: options.model, state: "starting", text: "", events: [] };
 	}
@@ -39,13 +43,20 @@ export class Worker {
 		return this.killed;
 	}
 
-	snapshot(): WorkerInfo {
-		return { ...this.info, events: [...this.info.events] };
+	snapshot(includeDraft = true): WorkerInfo {
+		const text = includeDraft ? this.run?.draft ?? this.info.text : this.info.text;
+		return { ...this.info, text, events: [...this.info.events] };
 	}
 
 	private change(activity?: string, settled = false) {
 		if (activity) this.info.events = [...this.info.events.slice(-15), activity];
-		this.publish(this.snapshot(), settled);
+		// RPC acknowledgements can interleave with deltas even within one stdout chunk.
+		this.publish(this.snapshot(!this.pool.onContent), settled);
+	}
+
+	private content() {
+		if (!this.pool.onContent) return this.change(); // legacy snapshot observers
+		try { this.pool.onContent(this.info.id); } catch { /* display observers only */ }
 	}
 
 	private retire() {
@@ -77,27 +88,34 @@ export class Worker {
 			case "message_start":
 				if (record(message) && message.role === "assistant") {
 					this.info.text = "";
+					run.draft = "";
 					if (this.transcript) this.transcript.streaming = true;
 				}
 				break;
 			case "message_update":
 				if (record(delta) && delta.type === "text_delta" && typeof delta.delta === "string") {
-					this.info.text = (this.info.text + delta.delta).slice(-textLimit);
-					this.change();
+					run.draft = ((run.draft ?? "") + delta.delta).slice(-textLimit);
+					this.content();
 				}
 				break;
 			case "message_end":
 				if (this.transcript && record(message) && message.role === "user") {
 					this.transcript.message(message, "");
-					this.change();
+					this.content();
 				}
 				if (!record(message) || message.role !== "assistant" || !Array.isArray(message.content)) return;
+				run.draft = undefined;
 				this.info.text = message.content.flatMap((block: unknown) =>
 					record(block) && block.type === "text" && typeof block.text === "string" ? [block.text] : []
 				).join("\n").slice(-textLimit);
 				this.transcript?.message(message, this.info.text);
-				run.failure = message.stopReason === "error" ? "Assistant request failed" :
-					message.stopReason === "aborted" ? "Worker aborted" : undefined;
+				if (message.stopReason === "error") {
+					const { speed, confirmedFork } = this.options;
+					run.failure = "Assistant request failed";
+					if (speed || confirmedFork) run.failure += ".";
+					if (speed) run.failure += ` Check ${speed} availability for this model and account.`;
+					if (confirmedFork) run.failure += replayHint;
+				} else run.failure = message.stopReason === "aborted" ? "Worker aborted" : undefined;
 				this.change("Assistant message");
 				break;
 			case "tool_execution_start":
@@ -106,7 +124,7 @@ export class Worker {
 				const name = typeof toolName === "string" && this.options.tools.includes(toolName) ? toolName.slice(0, 64) : "tool";
 				this.transcript?.tool(item, name);
 				if (type === "tool_execution_update") {
-					if (this.transcript) this.change();
+					if (this.transcript) this.content();
 					break;
 				}
 				const action = type === "tool_execution_start" ? "Started" : item.isError === true ? "Failed" : "Finished";
@@ -127,7 +145,8 @@ export class Worker {
 		if (run !== this.run) throw new Error("Worker stopped");
 		const file = this.options.system ? systemFile(this.options.system) : undefined;
 		try {
-			const rpc: Rpc = new Rpc(this.pool, this.options, file?.path, this.info.sessionFile,
+			const copy = this.options.privateSession;
+			const rpc: Rpc = new Rpc(this.pool, this.options, file?.path, this.info.sessionFile ?? copy?.path,
 				item => { if (rpc === this.rpc) this.event(item); },
 				error => {
 					if (rpc !== this.rpc) return;
@@ -148,6 +167,15 @@ export class Worker {
 			const selected = record(model) && typeof model.provider === "string" && typeof model.id === "string"
 				? `${model.provider}/${model.id}` : undefined;
 			if (this.options.model && this.options.model !== selected) throw new Error("Worker model did not match requested model");
+			if (this.options.speed && !rpc.speedConfirmed) {
+				throw new Error(`Worker speed ${this.options.speed} is unavailable for ${selected ?? "this model"}. Check the worker's provider extension and account tiers, or omit speed.`);
+			}
+			if (this.options.confirmedFork) {
+				if (state.thinkingLevel !== this.options.thinking) throw new Error("Worker thinking level did not match the confirmed effort");
+				if ((copy && (state.sessionId !== copy.id || state.sessionFile !== copy.path)) ||
+					typeof state.sessionFile !== "string" || dirname(state.sessionFile) !== this.options.sessionDir ||
+					(this.info.sessionFile && state.sessionFile !== this.info.sessionFile)) throw new Error("Worker did not open the expected private session copy");
+			}
 			this.info.model = selected;
 			if (this.transcript && typeof state.thinkingLevel === "string") this.transcript.thinking = plain(state.thinkingLevel, 24);
 			if (typeof state.sessionFile === "string" && isAbsolute(state.sessionFile)) this.info.sessionFile = state.sessionFile;
@@ -194,6 +222,9 @@ export class Worker {
 				if (run.settled && !run.pending) this.end(run.failure);
 				else this.change(data.disposition === "queued" ? "Queued" : "Accepted");
 			} catch (error) {
+				if (this.options.confirmedFork && error instanceof Error && error.message === "Pi rejected prompt") {
+					error = new Error(error.message + "." + replayHint);
+				}
 				if (run === this.run) this.end(error instanceof Error ? error.message : "Worker failed");
 				// A failed start must be safe to follow with workspace release.
 				await this.retiring;
@@ -207,6 +238,7 @@ export class Worker {
 	async setModel(model: string) {
 		const rpc = this.rpc;
 		if (!rpc || this.info.state !== "idle") throw new Error("Worker must be idle");
+		if (this.options.speed) throw new Error("Start a new worker to change an accelerated worker's model.");
 		const fields = modelParts(model);
 		return this.enqueue(async () => {
 			const selected = await rpc.request("set_model", fields);

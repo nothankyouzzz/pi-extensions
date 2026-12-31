@@ -4,7 +4,8 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { isWorker } from "@nothankyouzzz/pi-contracts";
 import { readPreferencesFile, writePreferencesFile } from "@nothankyouzzz/pi-contracts/preferences";
-import { showError, plainLine } from "@nothankyouzzz/pi-kit/extension";
+import type { JobPermissionDecision } from "@nothankyouzzz/pi-contracts/checks";
+import { service, offerJobPermission, plainLine, SCHEDULED_JOB_TOOL, showError } from "@nothankyouzzz/pi-kit/extension";
 import {
 	PROJECT_FILE, USAGE, blockReason, createHostPolicy, describeRule, parseCommand,
 	parseProjectFile, serializeProjectFile, type PermissionRule, type PermissionScope,
@@ -12,9 +13,8 @@ import {
 
 export * from "./policy.ts";
 
-export const JOB_PERMISSION_CHANNEL = "pi.job-permission.v1";
-export const SCHEDULED_JOB_TOOL = "monitor_start";
-export interface JobPermissionDecision { decision: "allow" | "ask" | "deny"; reason: string }
+export { JOB_PERMISSION_CHANNEL, SCHEDULED_JOB_TOOL } from "@nothankyouzzz/pi-kit/extension";
+export type { JobPermissionDecision };
 
 const HELP = [
 	USAGE,
@@ -22,7 +22,7 @@ const HELP = [
 	"  /permissions add <action> <tool> [scope] [reason]",
 	"  /permissions remove <tool> [scope]",
 	"Actions: allow, ask, deny. Scopes: session (default), project.",
-	"Exact tool names only. Rules filter Pi tool calls; they are not OS isolation.",
+	"Tool names or shell.execute, filesystem.read, filesystem.write, worker.spawn. Not OS isolation.",
 	"Project rules are read only for a trusted project and written only by add/remove.",
 ].join("\n");
 
@@ -95,7 +95,7 @@ export default function permissions(pi: ExtensionAPI) {
 	}
 
 	function listRules(ctx: ExtensionCommandContext) {
-		const lines = ["Permission rules (exact tool names; filters only, not OS isolation)."];
+		const lines = ["Permission rules (exact tools and capabilities; filters only, not OS isolation)."];
 		const render = (scope: PermissionScope) => {
 			const rules = policy.rules(scope).sort((a, b) => a.tool.localeCompare(b.tool));
 			if (!rules.length) return ["  (none)"];
@@ -112,7 +112,16 @@ export default function permissions(pi: ExtensionAPI) {
 
 	// Applied in every process that loads the extension, including workers.
 	pi.on("tool_call", async (event, ctx) => {
-		const decision = policy.evaluate(event.toolName);
+		const evaluate = () => {
+			const rule = policy.evaluate(event.toolName, event.input);
+			if (event.toolName !== "artifacts__read" && event.toolName !== "artifacts__search") return rule;
+			const source = service(pi, "pi.artifacts.source.v1")?.(String(event.input.id));
+			if (!source) return rule;
+			const origin = policy.evaluate(source);
+			if (origin.action === "deny" || (origin.action === "ask" && rule.action !== "deny")) return origin;
+			return rule;
+		};
+		const decision = evaluate();
 		if (!decision.rule && projectError) return { block: true, reason: blockReason(decision, "broken-project", `${displayProject}: ${projectError}`) };
 		if (decision.action === "allow") return undefined;
 		if (decision.action === "deny") return { block: true, reason: blockReason(decision, "deny") };
@@ -123,9 +132,20 @@ export default function permissions(pi: ExtensionAPI) {
 		const token = epoch;
 		let approved = false;
 		try {
+			// Show arguments locally, never in the rule, block reason or activity record.
+			let preview = "";
+			if (["job_start", "monitor_start", "bash", "powershell"].includes(event.toolName) && "command" in event.input && typeof event.input.command === "string") {
+				preview = `Command: ${plainLine(JSON.stringify(event.input.command))}\nDirectory: ${plainLine(JSON.stringify(cwd))}\n\n`;
+			} else if (event.toolName === "workspace__read" && Array.isArray(event.input.paths)) {
+				preview = "Files: " + plainLine(JSON.stringify(event.input.paths)) + "\n\n";
+			} else if (event.toolName === "workspace__edit" && Array.isArray(event.input.files)) {
+				preview = "Files: " + plainLine(JSON.stringify(event.input.files.map(item => item?.path))) + "\n\n";
+			} else if ((event.toolName === "job_stop" || event.toolName === "monitor_stop") && typeof event.input.id === "string") {
+				preview = `Job: ${plainLine(event.input.id)}\n\n`;
+			}
 			approved = await ctx.ui.confirm(
-				`Allow tool "${decision.rule!.tool}"?`,
-				`${describeRule(decision.rule!)}\n\nAllow this one call? No new rule is saved.`,
+				`Allow tool "${plainLine(event.toolName)}"?`,
+				`${describeRule(decision.rule!)}\n\n${preview}Allow this one call? No new rule is saved.`,
 				{ signal },
 			);
 		} catch {
@@ -136,7 +156,7 @@ export default function permissions(pi: ExtensionAPI) {
 		if (!approved) return { block: true, reason: blockReason(decision, "declined") };
 		// Consent is for the rule shown, not a later replacement.
 		reloadProject(ctx);
-		const latest = policy.evaluate(event.toolName);
+		const latest = evaluate();
 		if (latest.action === "deny") return { block: true, reason: blockReason(latest, "deny") };
 		if (latest.reason !== decision.reason) return { block: true, reason: "Permissions changed during approval. Retry the tool call." };
 	});
@@ -151,25 +171,22 @@ export default function permissions(pi: ExtensionAPI) {
 	pi.on("session_tree", () => { epoch++; });
 	pi.on("session_shutdown", reset);
 
-	// Synchronous read-only check for scheduled shell jobs. The scheduler still
-	// requires its own explicit approval for every batch.
-	function checkMonitorStart(ctx: ExtensionContext): JobPermissionDecision {
+	// Synchronous check for schedules and automatic output. Neither path can ask on behalf of a tool.
+	function checkJob(ctx: ExtensionContext, tool: "job_start" | "job_status" = SCHEDULED_JOB_TOOL): JobPermissionDecision {
 		reloadProject(ctx);
-		const decision = policy.evaluate(SCHEDULED_JOB_TOOL);
+		const decision = policy.evaluate(tool);
 		if (!decision.rule && projectError) {
 			return { decision: "deny", reason: blockReason(decision, "broken-project", `${displayProject}: ${projectError}`) };
 		}
 		if (!decision.rule) return { decision: "allow", reason: "No explicit rule" };
 		return { decision: decision.action, reason: describeRule(decision.rule) };
 	}
-	pi.events.on(JOB_PERMISSION_CHANNEL, receive => {
-		if (typeof receive === "function") receive(checkMonitorStart);
-	});
+	offerJobPermission(pi, checkJob);
 
 	if (isWorker()) return;
 
 	pi.registerCommand("permissions", {
-		description: "List or edit scoped allow/ask/deny rules for exact tool names (/permissions help)",
+		description: "List or edit scoped allow/ask/deny rules for tools or capabilities (/permissions help)",
 		async handler(args, ctx) {
 			let parsed;
 			try {

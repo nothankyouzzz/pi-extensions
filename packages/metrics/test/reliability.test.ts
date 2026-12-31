@@ -4,7 +4,7 @@ import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { getKeybindings, stripTerminalSequences, type Component } from "@earendil-works/pi-tui";
 import { assertFits, theme } from "../../../test-utils/tui.ts";
 import type { Turn } from "../src/collector.ts";
-import { openDashboard, summarizeReliability } from "../src/dashboard.ts";
+import { openDashboard, summarize, summarizeReliability } from "../src/dashboard.ts";
 import { History } from "../src/history.ts";
 import { legacy, saved } from "./fixtures.ts";
 
@@ -31,6 +31,20 @@ async function dashboard(turns: readonly Turn[], terminalRows = 24) {
 		key(data: string) { component.handleInput!(data); },
 	};
 }
+
+test("summary order follows first success; reliability includes earlier failures and missing latency", () => {
+	const turns: Turn[] = [
+		{ ...legacy, model: "retry", stopReason: "error" },
+		{ ...legacy, model: "fast", ttftMs: 200 },
+		{ ...legacy, model: "retry", ttftMs: undefined },
+		{ ...legacy, model: "fast", ttftMs: 100 },
+	];
+	const summary = summarize(turns);
+	const reliability = summarizeReliability(turns);
+	assert.deepEqual(summary.map(row => [row.model, row.ttft]), [["fast", 150], ["retry", 0]]);
+	assert.deepEqual(reliability.map(row => [row.model, row.ttftP50]), [["retry", undefined], ["fast", 150]]);
+	assert.equal(reliability[0].errorRate, 0.5);
+});
 
 test("reliability groups each provider/model pair with samples, failures, error rate and P50/P95 latency", () => {
 	const turns: Turn[] = [

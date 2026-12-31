@@ -1,8 +1,8 @@
 import type { PoolOptions, WorkerInfo, WorkerPool } from "@nothankyouzzz/pi-workers";
-import type { openWorkspace, Workspace } from "@nothankyouzzz/pi-workers/workspace";
+import type { openWorkspace } from "@nothankyouzzz/pi-workers/workspace";
 import { Value } from "typebox/value";
 import { Board, coordinator, type Entry, general, key, preview } from "./board.ts";
-import { resolveModelId } from "@nothankyouzzz/pi-workers/extension";
+import { previewUpdates, resolveModelId, WorkerLease, workspaceBatch, type SessionForker } from "@nothankyouzzz/pi-workers/extension";
 import { assignments, instructions, type Launch } from "./launch.ts";
 import { type Management, type Post, postSchema, readSchema, type Wait, workerSchema } from "./schema.ts";
 
@@ -11,6 +11,7 @@ type Pool = Pick<WorkerPool, "start" | "send" | "setModel" | "kill" | "close" | 
 interface Services {
 	pool(options: PoolOptions): Pool;
 	open: typeof openWorkspace;
+	session?: SessionForker;
 	extension: string;
 	notify(entry: Entry): void;
 	previewLength?(): number;
@@ -28,11 +29,12 @@ interface Member {
 	name: string;
 	brief: string;
 	title?: string;
-	tasks?: { ids: string[]; access: NonNullable<Launch["shared"]> };
+	tasks?: Launch["shared"];
 	model: string;
 	tools: string[];
-	opening: Promise<Workspace>;
-	workspace?: Workspace;
+	lease: WorkerLease;
+	thinking?: string;
+	speed?: Management["speed"];
 	stopping?: Promise<string | undefined>;
 	switching?: boolean;
 	run?: Run;
@@ -59,12 +61,14 @@ export class Swarm {
 	private closed = false;
 	private muted = false;
 	private remaining = maxMembers;
+	readonly content = previewUpdates();
 	title = "Swarm";
 
 	constructor(services: Services) {
 		this.services = services;
 		this.pool = services.pool({
 			onRequest: (from, action, payload, signal) => this.workerRequest(from, action, payload, signal),
+			onContent: this.content.changed,
 			onChange: () => this.render(),
 			onSettled: info => this.settled(info),
 		});
@@ -109,23 +113,30 @@ export class Swarm {
 		return member;
 	}
 
-	private snapshot(m: Member, info = this.pool.get(m.name)) {
+	private snapshot(m: Member, info = this.pool.get(m.name), publicView = false) {
 		const state = m.stopping ? (this.members.get(m.name) === m ? "stopping" : "stopped") :
 			m.switching ? "switching" : m.run ? (info?.state === "working" ? "working" : "starting") :
 			m.result?.kind === "failure" ? "failed" : info?.state ?? "stopped";
 		return {
-			name: m.name, title: m.title, state, model: m.model, cwd: m.workspace?.cwd, branch: m.workspace?.branch,
+			name: m.name, title: m.title, state, model: m.model, cwd: m.lease.workspace?.cwd, branch: m.lease.workspace?.branch,
 			channels: this.board.subscriptions(m.name), pending: m.inbox.length, report: m.result?.id,
+			...(!publicView && m.lease.sourceId && { forked_from: m.lease.sourceId, session_file: info?.sessionFile, thinking: m.thinking }),
+			...(m.speed && { speed: m.speed }),
 			result: m.result && preview(m.result, this.services.previewLength?.()),
 		};
 	}
 
-	status(name?: string) {
+	status(name?: string, publicView = false) {
 		const members = name === undefined ? [...this.members.values()] : [this.member(name)];
 		return {
-			title: this.title, latest: this.board.latest, workers: members.map(m => this.snapshot(m)),
+			title: this.title, latest: this.board.latest, workers: members.map(m => this.snapshot(m, undefined, publicView)),
 			channels: this.board.list().map(c => ({ channel: c.channel, archived: c.archived })),
 		};
+	}
+
+	busy() {
+		for (const m of this.members.values()) if (m.run || m.switching || m.stopping || m.inbox.length) return true;
+		return false;
 	}
 
 	get board() { return this.teamBoard; }
@@ -150,11 +161,11 @@ export class Swarm {
 		if (action === "post_message" && Value.Check(postSchema, payload)) return this.post(from, payload);
 		if (action === "read_board" && Value.Check(readSchema, payload)) return this.board.read(from, payload);
 		if (action === "swarm" && Value.Check(workerSchema, payload)) {
-			if (payload.action === "status") return this.status(payload.name);
+			if (payload.action === "status") return this.status(payload.name, true);
 			if (payload.action !== "channel") {
-				if (!member.tasks) throw new Error("No task IDs were shared with this worker.");
+				if (!member.tasks) throw new Error("No tasks were shared with this worker.");
 				const action = payload.action === "task_list" ? "list" : payload.action === "task_claim" ? "claim" : "complete";
-				return member.tasks.access(from, member.tasks.ids, action, payload.task_id);
+				return member.tasks(from, action, payload.task);
 			}
 			if (payload.name !== undefined && key(payload.name) !== from) throw new Error("Change only your own subscriptions.");
 			const channels = this.board.manage(from, { ...payload, action: "channel" });
@@ -169,6 +180,9 @@ export class Swarm {
 		signal?.throwIfAborted();
 		if (this.closed) throw new Error("Session closed.");
 		if (this.closing && input.action !== "close") throw new Error("Team is closing.");
+		if (input.speed && input.action !== "add") throw new Error("Worker speed is only available for add.");
+		if (input.session !== undefined && input.action !== "add") throw new Error("Session is only available for add.");
+		if (input.thinking && !input.session) throw new Error("Thinking overrides require a saved session.");
 		switch (input.action) {
 			case "add": {
 				if (!launch) throw new Error("Missing worker launch configuration.");
@@ -179,6 +193,8 @@ export class Swarm {
 			case "model": {
 				const member = this.member(input.name);
 				if (member.run || member.switching) throw new Error("Wait until the worker is idle.");
+				if (member.lease.sourceId) throw new Error("A saved-session worker must keep its confirmed model.");
+				if (member.speed && member.speed !== "standard") throw new Error("Start a new worker to change an accelerated worker's model.");
 				const model = resolveModelId(models, input.model);
 				member.switching = true;
 				try {
@@ -221,17 +237,19 @@ export class Swarm {
 	private async add(input: Management, launch: Launch, signal?: AbortSignal) {
 		if (input.share_tasks && !launch.shared) throw new Error("Shared tasks require an active pi-tasks host.");
 		const tasks = assignments(input, () => `worker-${++this.serial}`);
+		if (input.session && (!this.services.session || tasks.length !== 1)) throw new Error("Saved sessions require one worker and an available session host.");
 		if (this.members.size + tasks.length > maxMembers) throw new Error(`At most ${maxMembers} workers per session.`);
 		const channels = (input.channels ?? [general]).map(ch => this.board.active(ch));
 		for (const { name } of tasks) if (this.members.has(name)) throw new Error(`@${name} already exists.`);
 
 		// Reserve the whole batch before yielding; every shard sees its peers, even during startup.
+		const open = workspaceBatch(this.services.open);
 		const members = tasks.map(({ name, brief }): Member => {
 			const m: Member = {
-				name, brief, title: input.title, model: launch.model, tools: launch.tools, run: { notify: true },
-				tasks: input.share_tasks && launch.shared ? { ids: [...input.share_tasks], access: launch.shared } : undefined,
+				name, brief, title: input.title, model: launch.model, speed: input.speed, tools: launch.tools, run: { notify: true },
+				tasks: input.share_tasks ? launch.shared : undefined,
 				inbox: [], peerWakes: 0, cursor: this.board.latest,
-				opening: Promise.resolve().then(() => this.services.open(launch.cwd, input.workspace ?? launch.workspace ?? "inherit", name)),
+				lease: new WorkerLease(this.pool, name),
 			};
 			this.members.set(name, m);
 			for (const channel of channels) this.board.manage(name, { action: "channel", op: "subscribe", channel });
@@ -243,17 +261,22 @@ export class Swarm {
 		try {
 			const workers = await Promise.all(members.map(async m => {
 				try {
-					m.workspace = await m.opening;
-					if (m.stopping) throw new Error("Start cancelled.");
-					const task = `Assignment for @${m.name} from @coordinator. Team: ${[...this.members.keys()].join(", ")}. ` +
-						`Channels: ${channels.join(", ") || "none"}.\n${m.brief}` +
-						(m.tasks ? "\nShared tasks: use swarm task_list, task_claim and task_complete with task_id. Never act outside this assignment." : "") +
-						(launch.context ? "\n\n" + launch.context : "");
-					await this.pool.start({
-						id: m.name, cwd: m.workspace.cwd, kind: "swarm", extension: this.services.extension,
-						model: launch.model, tools: launch.tools, thinking: launch.thinking, fork: launch.fork,
-						system: instructions(m.name, launch.instructions),
-					}, task);
+					await m.lease.start({
+						kind: "swarm", extension: this.services.extension, cwd: launch.cwd, workspace: input.workspace ?? launch.workspace,
+						model: launch.model, tools: launch.tools, thinking: launch.thinking, speed: m.speed, fork: launch.fork,
+						session: input.session ? { prepare: this.services.session!, ref: input.session,
+							label: `@${m.name}${input.agent ? ` (${input.agent})` : ""}`, sharedTasks: input.share_tasks,
+							model: input.model, thinking: input.thinking } : undefined,
+					}, open, target => {
+						m.model = target.model;
+						m.thinking = target.thinking;
+						const prompt = `Assignment for @${m.name} from @coordinator. Team: ${[...this.members.keys()].join(", ")}. ` +
+							`Channels: ${channels.join(", ") || "none"}.\n${m.brief}` +
+							(m.tasks ? "\nShared tasks: use swarm task_list, task_claim and task_complete with the shared name in task. Never act outside this assignment." : "") +
+							(launch.context ? "\n\n" + launch.context : "");
+						const system = instructions(m.name, launch.instructions) + (input.session ? "\nTreat forked history as background, not a second assignment." : "");
+						return { system, prompt };
+					});
 					if (m.stopping) throw new Error("Start cancelled.");
 					return this.snapshot(m);
 				} catch (error) {
@@ -294,13 +317,11 @@ export class Swarm {
 	}
 
 	private async release(m: Member) {
-		const workspace = await m.opening.catch(() => undefined);
 		let warning: string | undefined;
 		try {
-			if (this.pool.get(m.name)) await this.pool.kill(m.name);
-			warning = await workspace?.release();
+			warning = await m.lease.close();
 		} catch (error) {
-			warning = `Check ${workspace?.cwd ?? m.name}: ${describe(error)}`;
+			warning = `Check ${m.lease.workspace?.cwd ?? m.name}: ${describe(error)}`;
 		}
 		this.members.delete(m.name);
 		this.board.forget(m.name);
@@ -393,7 +414,9 @@ export class Swarm {
 		if (this.closed || this.closing) return Promise.resolve(ended());
 		const cursor = since ?? this.board.latest;
 		const read = () => this.board.read(coordinator, { since: cursor, channel });
-		if (board) read(); // validate before subscribing
+		const initial = board ? read() : undefined; // validate before subscribing
+		if (initial?.messages.length) return Promise.resolve({ reason: "message", ...initial });
+		let checked = initial?.latest;
 		const names = input.names ?? (input.name === undefined ? [...this.members.keys()] : [input.name]);
 		const members = board ? [] : names.map(n => this.member(n));
 		return new Promise((resolve, reject) => {
@@ -403,15 +426,18 @@ export class Swarm {
 				signal?.removeEventListener("abort", abort);
 			};
 			const abort = () => { remove(); reject(signal?.reason); };
-			const finish = (reason: string, message?: Entry) => {
+			const finish = (reason: string, message?: Entry, page?: ReturnType<typeof read>) => {
 				remove();
-				resolve(board ? { reason, ...read() } : { reason, message: message && { ...message, message: preview(message, this.services.previewLength?.()) }, workers: members.map(m => this.snapshot(m)) });
+				resolve(board ? { reason, ...(page ?? read()) } : { reason, message: message && { ...message, message: preview(message, this.services.previewLength?.()) }, workers: members.map(m => this.snapshot(m)) });
 			};
 			const check = (entry?: Entry) => {
 				if (this.closed || this.closing) { remove(); resolve(ended()); return false; }
 				if (board) {
-					if (!read().messages.length) return false;
-					finish("message");
+					if (checked === this.board.latest) return false;
+					const page = read();
+					checked = page.latest;
+					if (!page.messages.length) return false;
+					finish("message", undefined, page);
 					return true;
 				}
 				const selected = members.some(m => m.name === entry?.author);

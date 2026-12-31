@@ -187,6 +187,20 @@ test("session rules add, list, remove and explain deny, ask and approval decisio
 	assert.deepEqual(h.writes, { activeTools: 0, tools: 0, shortcuts: 0 });
 });
 
+test("job ask previews are local and never copied into refusal reasons", async t => {
+	const h = harness(t, { confirm: false });
+	await h.start();
+	await h.command("add ask monitor_start");
+	const command = "printf start\nprintf end";
+	const { result } = await h.tool("job_start", { command });
+	assert.equal(result?.block, true);
+	assert.equal(h.confirms.length, 1);
+	assert.ok(h.confirms[0].message.includes(JSON.stringify(command)));
+	assert.ok(h.confirms[0].message.includes(h.dir));
+	assert.doesNotMatch(result!.reason!, /printf/);
+	assert.ok(!result!.reason!.includes(h.dir));
+});
+
 test("allow rules never override other extensions or native checks", async t => {
 	const h = harness(t);
 	await h.start();

@@ -1,4 +1,5 @@
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { branchScope } from "@nothankyouzzz/pi-kit/extension";
 import { isWorker } from "@nothankyouzzz/pi-contracts";
 import { createBrowser, editorKeys, draftKeys, type DraftAction, type DraftBrowserComponent } from "./browser.ts";
 import { DraftStash, draftError, draftErrorMessage } from "./stash.ts";
@@ -63,18 +64,12 @@ export default function drafts(pi: ExtensionAPI) {
 
 	const stash = new DraftStash();
 	let active: DraftBrowserComponent | undefined;
-	let generation = 0;
-
-	const reset = () => {
-		generation++;
+	const branch = branchScope(pi, () => {
 		const current = active;
 		active = undefined;
 		current?.close();
 		stash.clear();
-	};
-	pi.on("session_start", reset);
-	pi.on("session_shutdown", reset);
-	pi.on("session_tree", reset);
+	});
 
 	function saveOrRestore(ctx: ExtensionContext) {
 		const current = readEditor(ctx);
@@ -114,7 +109,7 @@ export default function drafts(pi: ExtensionAPI) {
 			}
 			if (active) return notify(ctx, "Drafts list is already open.", "warning");
 			if (!stash.size) return notify(ctx, "No stashed drafts on this branch.", "info");
-			const openedGeneration = generation;
+			const lifetime = branch();
 			let opened: DraftBrowserComponent | undefined;
 			let result: DraftAction | undefined;
 			try {
@@ -138,7 +133,7 @@ export default function drafts(pi: ExtensionAPI) {
 			} finally {
 				if (active === opened) active = undefined;
 			}
-			if (openedGeneration !== generation || !result) return;
+			if (lifetime.aborted || !result) return;
 			if (result.action === "switch") switchDraft(ctx, stash, result.id);
 			else insertDraft(ctx, stash, result.id);
 		},

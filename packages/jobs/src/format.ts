@@ -21,13 +21,14 @@ export function statusColor(job: Pick<JobSummary, "status" | "stopping">): Theme
 	return "warning";
 }
 
+function endedSession(reason?: string): boolean {
+	return reason === "session" || reason === "tree" || reason === "shutdown";
+}
+
 export function exitDescription(job: Pick<JobSummary, "status" | "exitCode" | "signal" | "stopReason">): string {
 	if (job.status === "running") return "";
 	if (job.status === "timed_out") return "timed out";
-	if (job.status === "stopped") {
-		if (job.stopReason === "session" || job.stopReason === "tree" || job.stopReason === "shutdown") return "session ended";
-		return "stopped";
-	}
+	if (job.status === "stopped") return endedSession(job.stopReason) ? "session ended" : "stopped";
 	if (job.exitCode !== null && job.exitCode !== undefined) return `exit ${job.exitCode}`;
 	if (job.signal) return `signal ${job.signal}`;
 	return "";
@@ -35,18 +36,23 @@ export function exitDescription(job: Pick<JobSummary, "status" | "exitCode" | "s
 
 export function jobLine(job: JobSummary): string {
 	const parts = [job.id, statusLabel(job), duration(job.durationMs)];
-	if (job.status === "failed") {
+	if (job.status === "failed" || job.status === "done") {
 		const exit = exitDescription(job);
 		if (exit) parts.push(exit);
 	}
 	const command = plainLine(job.command);
 	const clipped = command.length > 160 ? command.slice(0, 159) + "…" : command;
-	return `${parts.join(" ")} · ${clipped}`;
+	return `${parts.join(" ")} · ${clipped}` + artifactLabel(job);
 }
 
 export function jobListText(jobs: readonly JobSummary[]): string {
 	if (!jobs.length) return "No background jobs.";
 	return jobs.map(jobLine).join("\n");
+}
+
+function artifactLabel(job: JobSummary) {
+	if (job.artifactState) return " · artifact " + job.artifactState;
+	return job.artifact ? " · artifact " + job.artifact.id + (job.artifact.truncated ? " (partial)" : "") : "";
 }
 
 export function jobTitle(job: JobSummary): string {
@@ -60,8 +66,8 @@ export function jobHeader(job: JobSummary): string {
 		const exit = exitDescription(job);
 		if (exit) parts.push(exit);
 	}
-	if (job.status === "stopped" && job.stopReason && job.stopReason !== "user") parts.push("session ended");
-	return parts.join(" · ");
+	if (job.status === "stopped" && endedSession(job.stopReason)) parts.push("session ended");
+	return parts.join(" · ") + artifactLabel(job);
 }
 
 export function activityState(job: JobSummary, kind: JobEventKind): "running" | "done" | "failed" | "removed" {
@@ -76,7 +82,7 @@ export function activityDetail(job: JobSummary, kind: JobEventKind, reason?: str
 	if (kind === "started") return "started";
 	if (kind === "removed") {
 		if (reason === "evicted") return "removed from list";
-		if (reason === "session" || reason === "tree" || reason === "shutdown") return "session ended";
+		if (endedSession(reason)) return "session ended";
 		return "removed";
 	}
 	switch (job.status) {
@@ -86,7 +92,7 @@ export function activityDetail(job: JobSummary, kind: JobEventKind, reason?: str
 			return `${exit || "failed"} · ${duration(job.durationMs)}`;
 		}
 		case "stopped":
-			if (job.stopReason === "session" || job.stopReason === "tree" || job.stopReason === "shutdown") return "session ended";
+			if (endedSession(job.stopReason)) return "session ended";
 			return `stopped · ${duration(job.durationMs)}`;
 		case "timed_out": return `timed out · ${duration(job.durationMs)}`;
 		default: return undefined;

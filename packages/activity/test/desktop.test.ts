@@ -1,12 +1,16 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { publishActivity } from "@nothankyouzzz/pi-contracts/activity";
+import { settingsProviders } from "@nothankyouzzz/pi-kit/extension";
+import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { createDesktopNotifier, DESKTOP_MESSAGES, type DesktopProcess } from "../src/desktop.ts";
 import { createFocusTracker } from "../src/focus.ts";
 import { context, host } from "./fake.ts";
+import { JobManager } from "../../jobs/src/manager.ts";
+import { watchCommand } from "../../jobs/src/watch.ts";
 
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -135,7 +139,7 @@ test("desktop privacy and focus policy pass fixed fields only", async () => {
 	const script = decode(fake.calls[0].args);
 	assert.match(script, /\$allowFocused = \$true/);
 	assert.match(script, /\$message = 'Pi update'/);
-	assert.doesNotMatch(script, /Task failed/);
+	assert.ok(!script.includes(DESKTOP_MESSAGES.failed));
 	fake.children[0].emitClose(0);
 	assert.equal(await sent, "sent");
 });
@@ -219,13 +223,14 @@ test("Show resolves before the click listener exits; shutdown still releases the
 	assert.equal(fake.calls.length, 2);
 });
 
-function profile(t: TestContext) {
+function profile(t: TestContext, now?: () => number) {
 	noWorker(t);
 	const dir = mkdtempSync(join(tmpdir(), "pi-activity-"));
 	t.after(() => rmSync(dir, { force: true, recursive: true }));
+	t.mock.property(process, "env", { ...process.env, PI_CODING_AGENT_DIR: dir });
 	const desktopFile = join(dir, "activity.json");
 	const fake = fakeSpawn();
-	const options = { desktopFile, desktop: { wsl: true, spawn: fake.spawn }, write() {}, notifyDelayMs: 1, longJobMs: 0 };
+	const options = { desktopFile, desktop: { wsl: true, spawn: fake.spawn }, write() {}, notifyDelayMs: 5, now };
 	const ctx = context();
 	const h = host(options);
 	const command = h.commands.get("activity")!;
@@ -311,78 +316,192 @@ test("input notification is generic, and cancelling an agent is not successful c
 	assert.equal(existsSync(desktopFile), false);
 });
 
-test("activity desktop notifications start only when unfocused, suppress duplicates and hide details", async t => {
-	noWorker(t);
-	const fake = fakeSpawn();
-	const writes: string[] = [];
-	let clock = 1_000;
-	const h = host({
-		notifyDelayMs: 5,
-		longJobMs: 30_000,
-		now: () => clock,
-		write: data => { writes.push(data); },
-		desktop: { wsl: true, executable: "/trusted/powershell.exe", spawn: fake.spawn },
-	});
-	h.flagOverrides.set("activity-desktop", true);
-	const ctx = context();
-	await h.fire("session_start", { type: "session_start", reason: "startup" }, ctx.value);
-	assert.deepEqual(writes, ["\x1b[?1004h"]);
+async function enabled(t: TestContext) {
+	let clock = 0;
+	const p = profile(t, () => clock);
+	p.h.flagOverrides.set("activity-desktop", true);
+	const ctx = p.ctx.value;
+	const fire = (type: string, event = {}) => p.h.fire(type, event, ctx);
+	await fire("session_start");
+	t.after(() => fire("session_shutdown"));
+	const set = async (key: string, value: string) => {
+		const prefs = settingsProviders(p.h.pi).find(s => s.id === "activity")!;
+		const command = ctx as ExtensionCommandContext;
+		const items = await prefs.items(command);
+		await items.find(item => item.key === key)!.apply(value, command);
+	};
+	const messages = () => p.fake.calls.map(call => decode(call.args).match(/\$message = '([^']+)'/)?.[1]);
+	return { ...p, fire, set, messages, advance: (ms: number) => { clock += ms; } };
+}
 
-	// A short activity finishing produces no desktop notification.
-	publishActivity(h.pi, { source: "jobs", id: "short", label: "Short", state: "running" });
-	publishActivity(h.pi, { source: "jobs", id: "short", label: "Short", state: "done" });
-	await delay(1);
-	assert.equal(fake.calls.length, 0);
+test("only the main run's final settlement can announce completion, including across retries", async t => {
+	const { h, ctx, fire, advance, messages, set } = await enabled(t);
+	ctx.terminalInput("\x1b[O");
+	await fire("agent_start");
+	const sources = ["jobs", "tasks", "swarm", "subagents", "loop", "goal", "plan"];
+	for (const source of sources) {
+		publishActivity(h.pi, { source, id: "1", label: "Private", state: source === "tasks" ? "pending" : "running" });
+	}
+	advance(29_999);
+	await fire("agent_settled", { aborted: false });
+	assert.deepEqual(messages(), []);
+	await fire("agent_start");
+	advance(20_000);
+	for (const source of sources) publishActivity(h.pi, { source, id: "1", label: "Private", state: "done" });
+	assert.equal((await h.call("activity_list", { source: "jobs" })).entries[0].state, "done");
+	await fire("message_end", { message: { role: "assistant", stopReason: "error" } });
+	await fire("agent_end");
+	await fire("agent_start");
+	advance(10_000);
+	await fire("message_end", { message: { role: "assistant", stopReason: "stop" } });
+	assert.deepEqual(messages(), []);
+	await fire("agent_settled", { aborted: false });
+	await fire("agent_settled", { aborted: false });
+	assert.deepEqual(messages(), [DESKTOP_MESSAGES.finished]);
+	await fire("agent_start");
+	advance(45_000);
+	await fire("agent_settled", { aborted: true });
+	await fire("agent_start");
+	advance(45_000);
+	await fire("session_tree", { oldLeafId: "a", newLeafId: "b" });
+	await fire("agent_settled", { aborted: false });
+	await fire("agent_start");
+	advance(45_000);
+	await fire("message_end", { message: { role: "assistant", stopReason: "aborted" } });
+	await fire("agent_settled", { aborted: false });
+	await set("completion", "Off");
+	await fire("agent_start");
+	advance(45_000);
+	await fire("agent_settled", { aborted: false });
+	assert.deepEqual(messages(), [DESKTOP_MESSAGES.finished]);
+});
 
-	// A long activity finishing notifies once with fixed content only.
-	publishActivity(h.pi, { source: "jobs", id: "long", label: "Build secret", state: "running" });
-	clock += 40_000;
-	publishActivity(h.pi, { source: "jobs", id: "long", label: "Build secret", state: "done" });
-	assert.equal(fake.calls.length, 1);
-	const finishedScript = decode(fake.calls[0].args);
-	assert.match(finishedScript, new RegExp(DESKTOP_MESSAGES.finished));
-	assert.doesNotMatch(finishedScript, /Build secret|Short/);
-	fake.children[0].emitClose(0);
-	await delay(1);
-	assert.ok(!writes.includes("\x07"));
-
-	// Repeat and watched states are not duplicated.
-	publishActivity(h.pi, { source: "jobs", id: "long", label: "Build secret", state: "done" });
-	publishActivity(h.pi, { source: "jobs", id: "watched", label: "Owned", state: "running" });
-	clock += 40_000;
-	publishActivity(h.pi, { source: "jobs", id: "watched", label: "Owned", state: "done", notified: true });
-	await delay(1);
-	assert.equal(fake.calls.length, 1);
-
-	// Focused terminal: the in-app toast still appears, but no desktop notification is attempted.
-	assert.equal(ctx.terminalInput("\x1b[I"), true);
-	publishActivity(h.pi, { source: "tasks", id: "t1", label: "Review", state: "waiting" });
+test("internal errors stay local; a mixed batch still asks for input, not a failure banner", async t => {
+	const { h, ctx, fire, messages, fake, set } = await enabled(t);
+	ctx.terminalInput("\x1b[O");
+	const fail = (source: string, id: string) => publishActivity(h.pi, { source, id, label: "Private", state: "failed" });
+	for (const source of ["jobs", "swarm", "subagents", "goal"]) fail(source, "bad");
+	publishActivity(h.pi, { source: "goal", id: "checks", label: "Check", state: "waiting" });
 	await delay(20);
-	assert.equal(ctx.notices.length, 1);
-	assert.equal(fake.calls.length, 1);
-
-	// Unfocused terminal: one fixed desktop notification per coalesced attention batch.
-	assert.equal(ctx.terminalInput("\x1b[O"), true);
-	publishActivity(h.pi, { source: "jobs", id: "bad", label: "Deploy token", state: "failed", detail: "rm -rf /secret" });
-	publishActivity(h.pi, { source: "jobs", id: "watched2", label: "Owned", state: "failed", notified: true });
+	assert.deepEqual(messages(), []);
+	assert.equal(ctx.notices[0].type, "error");
+	assert.equal((await h.call("activity_list", { source: "jobs" })).entries[0].state, "failed");
+	fail("jobs", "next");
+	publishActivity(h.pi, { source: "ui", id: "question", label: "Sensitive", detail: "private input", state: "waiting" });
 	await delay(20);
+	assert.equal(ctx.notices[1].type, "error");
+	assert.deepEqual(messages(), [DESKTOP_MESSAGES.attention]);
+	assert.doesNotMatch(decode(fake.calls[0].args), /Sensitive|private input|Private/);
+	publishActivity(h.pi, { source: "ui", id: "question", label: "Renamed", state: "waiting" });
+	await delay(20);
+	assert.equal(fake.calls.length, 1);
+	await set("failures", "Off");
+	await fire("agent_start");
+	await fire("message_end", { message: { role: "assistant", stopReason: "error" } });
+	await fire("agent_end");
+	assert.equal(fake.calls.length, 1);
+	await fire("agent_settled", { aborted: false });
+	await delay(20);
+	assert.deepEqual(messages(), [DESKTOP_MESSAGES.attention, DESKTOP_MESSAGES.failed]);
+});
+
+test("quick resolutions, passive panels and internal waits are quiet; approval replaces a competing completion", async t => {
+	const { h, ctx, fire, messages, advance, set } = await enabled(t);
+	ctx.terminalInput("\x1b[O");
+	await fire("agent_start");
+	await fire("ui_prompt_start", { kind: "custom" });
+	await fire("ui_prompt_start", { kind: "confirm" });
+	await fire("ui_prompt_end", { kind: "confirm" });
+	const state = (source: string, id: string, state: "waiting" | "removed") =>
+		publishActivity(h.pi, { source, id, state, label: "Review" });
+	state("tasks", "t1", "waiting");
+	state("swarm", "s1", "waiting");
+	await delay(20);
+	assert.deepEqual(messages(), []);
+	state("plan", "current", "waiting");
+	await delay(20);
+	state("plan", "current", "removed");
+	advance(40_000);
+	state("goal", "current", "waiting");
+	await fire("agent_settled", { aborted: false });
+	await delay(20);
+	assert.deepEqual(messages(), [DESKTOP_MESSAGES.attention, DESKTOP_MESSAGES.attention]);
+	// A still-open goal from that request must not silence an unrelated reply.
+	await fire("agent_start");
+	advance(30_000);
+	await fire("agent_settled", { aborted: false });
+	assert.equal(messages().at(-1), DESKTOP_MESSAGES.finished);
+	await set("waiting", "Off");
+	state("ui", "question", "waiting");
+	await delay(20);
+	assert.equal(messages().length, 3);
+});
+
+test("foreground suppresses desktop only; explicit tab blur wins over window heuristics", async t => {
+	const { ctx, fire, fake, set } = await enabled(t);
+	await fire("agent_start");
+	const ask = async () => {
+		await fire("ui_prompt_start", { kind: "confirm" });
+		await delay(20);
+		await fire("ui_prompt_end", { kind: "confirm" });
+	};
+	await ask();
+	const unknown = decode(fake.calls[0].args);
+	assert.match(unknown, /\$allowFocused = \$false/);
+	assert.doesNotMatch(unknown, /TerminalInFront|code - insiders/);
+	assert.match(unknown, /\$clickable -and \[PiWindow\]::InFront\(\)/);
+	ctx.terminalInput("\x1b[I");
+	await ask();
 	assert.equal(ctx.notices.length, 2);
-	assert.equal(fake.calls.length, 2);
-	const attentionScript = decode(fake.calls[1].args);
-	assert.match(attentionScript, new RegExp(DESKTOP_MESSAGES.failed));
-	assert.doesNotMatch(attentionScript, /Deploy renamed|rm -rf|\/secret|Owned/);
-	fake.children[1].emitClose(0);
-	await delay(1);
-	assert.ok(!writes.includes("\x07"));
+	assert.equal(fake.calls.length, 1);
+	ctx.terminalInput("\x1b[O");
+	await ask();
+	assert.match(decode(fake.calls[1].args), /\$allowFocused = \$true/);
+	ctx.terminalInput("\x1b[I");
+	await set("unfocused", "Off");
+	await ask();
+	assert.match(decode(fake.calls[2].args), /\$allowFocused = \$true/);
+});
 
-	// A repeated attention state is ignored even if its label changes.
-	publishActivity(h.pi, { source: "jobs", id: "bad", label: "Deploy renamed", state: "failed" });
-	await delay(20);
-	assert.equal(ctx.notices.length, 2);
-	assert.equal(fake.calls.length, 2);
+test("only explicit watch hits request a private job banner; no repeat on exit or cancellation", async t => {
+	const { h, ctx, fake, desktopFile, set, messages } = await enabled(t);
+	const manager = new JobManager();
+	t.after(() => manager.reset("shutdown"));
+	await set("completion", "Off");
+	ctx.terminalInput("\x1b[O");
+	const command = (args: string) => watchCommand(h.pi, manager, ctx.value as ExtensionCommandContext, args);
+	async function job(script: string, rule: string, timeout?: number) {
+		const { id } = manager.start(script, dirname(desktopFile), undefined, timeout);
+		await command(`watch ${id} ${rule}`);
+		assert.ok(await manager.waitForSettle(id, 5000));
+	}
 
-	await h.fire("session_shutdown", { type: "session_shutdown", reason: "quit" }, ctx.value);
-	assert.ok(writes.includes("\x1b[?1004l"));
+	await job("true", "failure");
+	await job("true", "match NEVER");
+	const cancelled = manager.start("true", dirname(desktopFile));
+	await command("watch " + cancelled.id);
+	await command("unwatch " + cancelled.id);
+	assert.ok(await manager.waitForSettle(cancelled.id, 5000));
+	publishActivity(h.pi, { source: "jobs", id: "ordinary", state: "failed", label: "Not a watch", notified: true });
+	assert.deepEqual(messages(), []);
+
+	await job("true", "exit");
+	await job("exit 7", "failure");
+	await job("sleep 5", "exit", 50);
+	await job("printf 'PRIVATE PRIVATE'; exit 2", "match PRIVATE");
+	assert.deepEqual(messages(), ["Watched job finished", "Watched job failed", "Watched job timed out", "Watched output matched"]);
+	for (const [i, call] of fake.calls.entries()) {
+		assert.doesNotMatch(decode(call.args), /PRIVATE|printf|exit 7/);
+		fake.children[i].emitClose(0);
+	}
+	assert.deepEqual(h.wakes, { sendMessage: 0, sendUserMessage: 0, input: 0 });
+	await set("content", "Generic");
+	await job("true", "exit");
+	assert.equal(messages().at(-1), "Pi update");
+	ctx.terminalInput("\x1b[I");
+	await job("true", "exit");
+	assert.equal(fake.calls.length, 5);
+	assert.match(ctx.notices.at(-1)!.message, /Job j\d+: done/);
 });
 
 test("desktop opt-in falls back to the terminal bell on unavailable or failed delivery and cancels on shutdown", async t => {
@@ -398,14 +517,14 @@ test("desktop opt-in falls back to the terminal bell on unavailable or failed de
 	const ctx = context();
 	await h.fire("session_start", { type: "session_start", reason: "startup" }, ctx.value);
 	assert.equal(ctx.terminalInput("\x1b[O"), true);
-	publishActivity(h.pi, { source: "tasks", id: "a", label: "Need", state: "waiting" });
+	publishActivity(h.pi, { source: "ui", id: "question", label: "Need", state: "waiting" });
 	await delay(20);
 	assert.equal(ctx.notices.length, 1);
 	assert.equal(unavailableFake.calls.length, 0);
 	assert.equal(writes.filter(data => data === "\x07").length, 1);
 	// Focused again: no desktop attempt and no fallback bell.
 	assert.equal(ctx.terminalInput("\x1b[I"), true);
-	publishActivity(h.pi, { source: "tasks", id: "b", label: "Need", state: "waiting" });
+	publishActivity(h.pi, { source: "plan", id: "current", label: "Need", state: "waiting" });
 	await delay(20);
 	assert.equal(writes.filter(data => data === "\x07").length, 1);
 
@@ -420,14 +539,14 @@ test("desktop opt-in falls back to the terminal bell on unavailable or failed de
 	const ctx2 = context();
 	await h2.fire("session_start", { type: "session_start", reason: "startup" }, ctx2.value);
 	assert.equal(ctx2.terminalInput("\x1b[O"), true);
-	publishActivity(h2.pi, { source: "tasks", id: "c", label: "Need", state: "waiting" });
+	publishActivity(h2.pi, { source: "ui", id: "question", label: "Need", state: "waiting" });
 	await delay(20);
 	assert.equal(failedFake.calls.length, 1);
 	failedFake.children[0].emitClose(1);
 	await delay(1);
 	assert.equal(writes2.filter(data => data === "\x07").length, 1);
 
-	publishActivity(h2.pi, { source: "tasks", id: "d", label: "Need", state: "waiting" });
+	publishActivity(h2.pi, { source: "plan", id: "current", label: "Need", state: "waiting" });
 	await delay(20);
 	assert.equal(failedFake.calls.length, 2);
 	await h2.fire("session_shutdown", { type: "session_shutdown", reason: "quit" }, ctx2.value);

@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { getAgentDir, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { isWorker } from "@nothankyouzzz/pi-contracts";
 import { readPreferencesFile, writePreferencesFile } from "@nothankyouzzz/pi-contracts/preferences";
-import { offerSettings, toggle, showError } from "@nothankyouzzz/pi-kit/extension";
+import { onBranchChange, offerSettings, toggle, showError } from "@nothankyouzzz/pi-kit/extension";
 import { editLayout } from "./editor.ts";
 import { defaults, LAYOUT_NAME, parseSettings, presets, type Settings } from "./layout.ts";
 import { render } from "./render.ts";
@@ -54,7 +54,7 @@ export default function statusline(pi: ExtensionAPI) {
 		apply(ctx);
 	});
 	pi.on("model_select", () => footer?.refresh());
-	pi.on("session_tree", () => { epoch++; footer?.refresh(); });
+	onBranchChange(pi, () => { epoch++; footer?.refresh(); });
 	pi.on("session_info_changed", () => footer?.refresh());
 	pi.on("thinking_level_select", () => footer?.refresh());
 	pi.on("session_shutdown", (_, ctx) => {

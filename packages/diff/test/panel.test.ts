@@ -1,51 +1,19 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { KeybindingsManager, TUI_KEYBINDINGS, stripTerminalSequences, type TuiMouseEvent } from "@earendil-works/pi-tui";
 import { assertFits, theme } from "../../../test-utils/tui.ts";
+import { commit, makeRepo, write } from "./fixture.ts";
 import { buildDraftQuestion } from "../src/format.ts";
 import { scanChanges, type ChangeSnapshotOk } from "../src/git.ts";
 import { createDiffPanel, type DiffPanelControls, type DraftRequest } from "../src/panel.ts";
 
-function testEnv(): NodeJS.ProcessEnv {
-	const env: NodeJS.ProcessEnv = { ...process.env };
-	for (const key of Object.keys(env)) {
-		if (key === "GIT_DIR" || key === "GIT_WORK_TREE" || key === "GIT_INDEX_FILE" || key === "GIT_EXTERNAL_DIFF" || key.startsWith("GIT_CONFIG_")) {
-			delete env[key];
-		}
-	}
-	env.GIT_CONFIG_GLOBAL = "/dev/null";
-	env.GIT_CONFIG_SYSTEM = "/dev/null";
-	env.GIT_TERMINAL_PROMPT = "0";
-	env.GIT_PAGER = "cat";
-	env.PAGER = "cat";
-	return env;
-}
-
-function git(cwd: string, ...args: string[]): string {
-	return execFileSync("git", args, { cwd, env: testEnv(), encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
-}
-
-function write(cwd: string, path: string, content: string) {
-	mkdirSync(dirname(join(cwd, path)), { recursive: true });
-	writeFileSync(join(cwd, path), content);
-}
-
 async function fixture(t: TestContext): Promise<ChangeSnapshotOk> {
-	const cwd = mkdtempSync(join(tmpdir(), "pi-diff-panel-"));
-	t.after(() => rmSync(cwd, { recursive: true, force: true }));
-	git(cwd, "init", "-q", "-b", "main");
-	git(cwd, "config", "user.email", "test@example.com");
-	git(cwd, "config", "user.name", "Test");
+	const cwd = makeRepo(t);
 	write(cwd, "clean.txt", "clean\n");
 	for (let i = 0; i < 12; i++) write(cwd, `file-${String(i).padStart(2, "0")}.txt`, "old\n");
 	const weird = "中文/秘密\tname.txt";
 	write(cwd, weird, "旧\n");
-	git(cwd, "add", "-A", "--");
-	git(cwd, "commit", "-q", "-m", "base");
+	commit(cwd, "base");
 	for (let i = 0; i < 12; i++) write(cwd, `file-${String(i).padStart(2, "0")}.txt`, "new\n");
 	write(cwd, weird, "旧\n新\x1b[31m红\x1b[0m\n" + "很长的中文行".repeat(60) + "\n");
 	write(cwd, "untracked.txt", "fresh\x1b[2Jsecret\n");
@@ -185,17 +153,12 @@ test("question drafts are concise, preserve diff indentation and strip controls"
 });
 
 async function hunkFixture(t: TestContext): Promise<ChangeSnapshotOk> {
-	const cwd = mkdtempSync(join(tmpdir(), "pi-diff-hunks-"));
-	t.after(() => rmSync(cwd, { recursive: true, force: true }));
-	git(cwd, "init", "-q", "-b", "main");
-	git(cwd, "config", "user.email", "test@example.com");
-	git(cwd, "config", "user.name", "Test");
+	const cwd = makeRepo(t);
 	const lines = Array.from({ length: 40 }, (_, i) => `const v${i} = ${i};`);
 	const other = Array.from({ length: 10 }, (_, i) => `other line ${i}`);
 	write(cwd, "src/feature.ts", lines.join("\n") + "\n");
 	write(cwd, "src/other.ts", other.join("\n") + "\n");
-	git(cwd, "add", "-A", "--");
-	git(cwd, "commit", "-q", "-m", "base");
+	commit(cwd, "base");
 	const changed = [...lines];
 	changed[3] = "const v3 = 300;";
 	changed[20] = "const v20 = 200;";
@@ -335,11 +298,7 @@ test("switching files clears the previous hunk selection", async t => {
 });
 
 test("large patches style only visible rows per render", async t => {
-	const cwd = mkdtempSync(join(tmpdir(), "pi-diff-large-"));
-	t.after(() => rmSync(cwd, { recursive: true, force: true }));
-	git(cwd, "init", "-q", "-b", "main");
-	git(cwd, "config", "user.email", "test@example.com");
-	git(cwd, "config", "user.name", "Test");
+	const cwd = makeRepo(t);
 	write(cwd, "big.txt", Array.from({ length: 1200 }, (_, i) => `row ${i}`).join("\n") + "\n");
 	const scanned = await scanChanges(cwd);
 	assert.equal(scanned.ok, true);
@@ -372,6 +331,27 @@ test("large patches style only visible rows per render", async t => {
 	assert.ok(scrolledCalls <= 60, `expected visible-row styling after scroll, got ${scrolledCalls} theme.fg calls`);
 	assertFits(scrolled, 90, height.value);
 	assert.doesNotMatch(scrolled.map(stripTerminalSequences).join("\n"), /\+row 0/);
+	ui.dispose();
+});
+
+test("leaving a loading question invalidates it, even when reopening the same patch", async t => {
+	const snapshot = await fixture(t);
+	const host = controls({ value: 18 });
+	const ui = createDiffPanel(snapshot, "working", host.host);
+	const draw = () => ui.render(96).map(stripTerminalSequences).join("\n");
+	draw();
+	ui.handleInput!("?");
+	assert.match(draw(), /Loading diff/);
+	ui.handleInput!("\x1b");
+	ui.handleInput!("\r");
+	await waitFor(() => draw().includes("+new"), "reopened patch");
+	assert.equal(host.closes.length, 0);
+	assert.doesNotMatch(draw(), /Loading diff/);
+	ui.handleInput!("\x1b");
+	ui.handleInput!("?");
+	assert.equal(host.closes.length, 1);
+	assert.equal(host.closes[0]?.type, "draft");
+	assert.match(host.closes[0]!.text, /\+new/);
 	ui.dispose();
 });
 

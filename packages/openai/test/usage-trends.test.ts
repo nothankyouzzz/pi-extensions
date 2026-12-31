@@ -3,7 +3,7 @@ import { test } from "node:test";
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { getKeybindings, stripTerminalSequences, type Component } from "@earendil-works/pi-tui";
 import { capabilities, type QuotaPool } from "@nothankyouzzz/pi-contracts";
-import { fromEvent, fromHeaders } from "../src/usage/limits.ts";
+import { fromHeaders } from "../src/usage/limits.ts";
 import { movement, showUsage } from "../src/usage/panel.ts";
 import { quotaStore } from "../src/usage/store.ts";
 import { CODEX } from "../src/routes.ts";

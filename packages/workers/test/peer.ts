@@ -4,8 +4,19 @@ import { spawn } from "node:child_process";
 import { readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { mock } from "node:test";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { capabilities } from "@nothankyouzzz/pi-contracts";
+import { bindWorkerScope } from "../dist/binding.js";
 import { callHost } from "../dist/index.js";
 
+if (process.env.SCENARIO === "speed") {
+	const hooks = new Map<string, (event: unknown, ctx: unknown) => unknown>();
+	bindWorkerScope({ on: hooks.set.bind(hooks) } as unknown as ExtensionAPI, "subagent");
+	const getSpeed = () => ({ selected: process.env.PI_WORKER_SPEED, available: ["standard", "fast"] });
+	await hooks.get("resources_discover")?.({}, {
+		model: { provider: "stub" }, modelRegistry: { getRegisteredNativeProvider: () => ({ [capabilities]: { getSpeed } }) },
+	});
+}
 const args = process.argv.slice(2);
 const flag = (key: string) => args.includes(key) ? args[args.indexOf(key) + 1] : undefined;
 const sessionFile = flag("--session") ?? join(process.cwd(), `${process.pid}.jsonl`);
@@ -44,10 +55,11 @@ async function command({ id, type, message, streamingBehavior, provider, modelId
 		if (process.env.SCENARIO === "startup-error") process.exit(17);
 		if (process.env.SCENARIO === "inspect") {
 			await callHost("inspect", { args, systemFile, system, mode, cwd: process.cwd(),
-				role: process.env.PI_AGENT_ROLE, kind: process.env.PI_TEAM_KIND, id: process.env.PI_TEAM_ID });
+				role: process.env.PI_AGENT_ROLE, kind: process.env.PI_TEAM_KIND, id: process.env.PI_TEAM_ID, speed: process.env.PI_WORKER_SPEED });
 		}
 		const [provider, ...path] = model.split("/");
-		return respond({ sessionFile, model: { provider, id: process.env.SCENARIO === "fuzzy" ? "other" : path.join("/") } });
+		return respond({ sessionFile, thinkingLevel: process.env.SCENARIO === "clamped" ? "off" : flag("--thinking"),
+			model: { provider, id: process.env.SCENARIO === "fuzzy" ? "other" : path.join("/") } });
 	}
 	if (type === "set_model") {
 		if (modelId === "refuse") return fail();
@@ -68,6 +80,15 @@ async function command({ id, type, message, streamingBehavior, provider, modelId
 		assistant("instant");
 		settle();
 		return respond({ disposition: "started" });
+	}
+	if (task === "late-ack") {
+		emit({ type: "agent_start" });
+		emit({ type: "message_start", message: { role: "assistant" } });
+		emit({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "partial" } });
+		respond({ disposition: "started" });
+		await callHost("gate", {});
+		assistant("complete");
+		return settle();
 	}
 	if (task === "stream") {
 		process.stderr.write("sensitive");

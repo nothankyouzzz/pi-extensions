@@ -24,13 +24,13 @@ export default function openai(pi: ExtensionAPI) {
 	// callers use separate request contexts. Never accelerate those by accident.
 	function instrument<T extends StreamOptions>(model: ChatModel, options: T | undefined): T | undefined {
 		const source = route(model);
-		if (!source || !options) return options;
+		if (!options) return options;
 		const ctx = session;
 		const foreground = ctx && options.sessionId === ctx.sessionManager.getSessionId();
 		const tier = foreground && !options.disableContinuation ? speed.request(model) : undefined;
 		const report = source === "codex" && ctx?.mode === "tui" && options.apiKey
 			? usage.begin(scopeOf(options.apiKey)) : undefined;
-		if (!foreground && !report) return options;
+		if ((!source && !tier) || (!foreground && !report)) return options;
 		return {
 			...options,
 			async onPayload(payload, target) {

@@ -11,7 +11,7 @@ import {
 import provider from "../../../test-utils/fixture-provider.ts";
 import context from "../src/index.ts";
 
-test("real Pi settles before manual compaction; the next request receives exactly one handoff", async t => {
+test("real Pi forwards optional focus only after settlement, with no checkpoint or follow-up", async t => {
 	const dir = mkdtempSync(join(tmpdir(), "pi-compact-"));
 	t.after(() => rmSync(dir, { recursive: true, force: true }));
 	t.mock.property(process, "env", {
@@ -32,7 +32,7 @@ test("real Pi settles before manual compaction; the next request receives exactl
 		});
 		pi.on("agent_settled", e => { order.push(e.aborted ? "aborted" : "settled"); });
 		pi.on("session_before_compact", event => {
-			order.push(event.reason + (event.customInstructions ? "-focus" : ""));
+			order.push(event.reason + (event.customInstructions ? ":" + event.customInstructions : ""));
 			return { compaction: {
 				summary: "Offline summary", firstKeptEntryId: event.preparation.firstKeptEntryId,
 				tokensBefore: event.preparation.tokensBefore,
@@ -62,21 +62,20 @@ test("real Pi settles before manual compaction; the next request receives exactl
 			confirm: async () => { confirmations++; return true; },
 		} as unknown as ExtensionUIContext,
 	});
-	await session.prompt("Start " + "sample ".repeat(200));
-	await session.prompt("test:" + JSON.stringify({
-		name: "context_checkpoint", args: { action: "save", objective: "Check continuity", next: "Verify selected files" },
-	}));
-	await session.prompt('test:{"name":"context_compact","args":{}}');
-	for (let n = 0; n < 50 && !order.includes("compacted"); n++) await tick();
+	// An existing session may still contain notes from the retired extension.
+	sessionManager.appendCustomEntry("pi-context:checkpoint", { version: 1, progress: { objective: "old", next: "legacy" } });
+	for (const focus of [undefined, "保留测试结果"]) {
+		order.length = 0;
+		await session.prompt("Start " + "sample ".repeat(200));
+		await session.prompt("test:" + JSON.stringify({ name: "context_compact", args: { focus } }));
+		for (let n = 0; n < 50 && !order.includes("compacted"); n++) await tick();
+		assert.deepEqual(errors, []);
+		assert.deepEqual(order, ["settled", "settled", focus ? "manual:" + focus : "manual", "compacted"]);
+		await session.prompt("Resume");
+		assert.deepEqual(notices, []);
+		assert.equal(order.length, 5, "no extra follow-up");
+	}
+	assert.equal(confirmations, 2);
+	assert.equal(sessionManager.getBranch().filter(e => e.type === "compaction").length, 2);
 	assert.deepEqual(errors, []);
-	assert.equal(confirmations, 1);
-	assert.deepEqual(order, ["settled", "settled", "settled", "manual", "compacted"]);
-	assert.equal(sessionManager.getBranch().filter(e => e.type === "compaction").length, 1);
-	await session.prompt("Resume");
-	await session.prompt("Next");
-	assert.deepEqual(errors, []);
-	assert.equal(notices.length, 1);
-	assert.match(notices[0], /Verify selected files/);
-	assert.ok(!sessionManager.getBranch().some(e => e.type === "custom_message" && e.customType === "pi-context:notice"));
-	assert.equal(order.length, 7, "no extra follow-up");
 });

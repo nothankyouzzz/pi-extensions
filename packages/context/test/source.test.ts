@@ -183,7 +183,7 @@ test("Context closes before opening History at the exact entry id, and notifies 
 	context(piHost);
 	const piHostWithout = {
 		...pi, events: eventBus().events,
-		registerCommand(name: string, command: RegisteredCommand) { commands = command; },
+		registerCommand(name: string, command: RegisteredCommand) { assert.equal(name, "context"); commands = command; },
 	} as unknown as ExtensionAPI;
 	offerHistory({ events } as unknown as Pick<ExtensionAPI, "events">, async (_ctx, id) => {
 		opened.push({ id, afterClose: contextClosed });

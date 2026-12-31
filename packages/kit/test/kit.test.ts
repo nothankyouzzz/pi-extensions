@@ -3,11 +3,32 @@ import { test } from "node:test";
 import { resolve, sep } from "node:path";
 import { getKeybindings, stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { SessionManager, type SessionEntry } from "@earendil-works/pi-coding-agent";
-import { meter, tabs, cell, singleLine, plainLine, panel, viewport, navigation, navStep, pair, relativeBar } from "../dist/ui.js";
+import { textPreview, previewSnippet } from "../dist/preview.js";
+import { toolText, meter, tabs, cell, singleLine, plainLine, panel, viewport, navigation, navStep, pair, relativeBar } from "../dist/ui.js";
 import { duration, tokens, money, shortPath } from "../dist/format.js";
 import { clipText, formatTime, sanitizeMessage } from "../dist/message.js";
 import { summarizeUsage } from "../dist/usage.js";
 import { assertFits, theme } from "../../../test-utils/tui.ts";
+
+test("previews preserve whitespace, isolate cached items and clamp after resize", () => {
+	const p = textPreview(theme);
+	const a = { id: "a", text: "\n\tfirst\r\n\x1b[31mlast\x1b[0m\u202e" };
+	assert.equal(previewSnippet(a.text), "first last");
+	assert.deepEqual(p.rows(a, 10, 2).map(s => s.trimEnd()), ["", "  first"]);
+	assert.ok(p.scroll(a, Infinity));
+	assert.equal(p.scroll(a, 1), false);
+	assert.deepEqual(p.rows(a, 10, 2).map(s => s.trimEnd()), ["  first", "last"]);
+	assert.deepEqual(p.rows(a, 20, 4).map(s => s.trimEnd()), ["", "  first", "last"]);
+	p.reset();
+	assert.deepEqual(p.rows({ id: "b", text: "new" }, 20, 1).map(s => s.trimEnd()), ["new"]);
+	for (const expanded of [true, false]) {
+		const view = toolText("中文 🐈\nnext", expanded);
+		assert.deepEqual(view.render(0), []);
+		assert.deepEqual(view.render(1), ["…"]);
+		view.invalidate();
+		assert.equal(view.render(20).length, expanded ? 2 : 1);
+	}
+});
 
 test("the frame and cells use terminal columns, including colored, wide and combining glyphs", () => {
 	const text = "\x1b[34m中文 🐈 e\u0301\x1b[0m";

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test, type TestContext } from "node:test";
+import { test } from "node:test";
 import {
 	SessionManager,
 	type ExtensionAPI,
@@ -42,7 +42,7 @@ function seed(session: SessionManager) {
 	return { user, answer, cjk, after };
 }
 
-function harness(t: TestContext, options: { worker?: boolean; mode?: "tui" | "rpc" | "print" | "json" } = {}) {
+function harness(options: { worker?: boolean; mode?: "tui" | "rpc" | "print" | "json" } = {}) {
 
 	const session = SessionManager.inMemory("/tmp");
 	const ids = seed(session);
@@ -130,18 +130,18 @@ function harness(t: TestContext, options: { worker?: boolean; mode?: "tui" | "rp
 	};
 }
 
-test("host registers /history and context tools; worker registers no commands or tools", (t) => {
-	const host = harness(t);
+test("host registers /history and context tools; worker registers no commands or tools", () => {
+	const host = harness();
 	assert.equal(host.command()?.description?.includes("/history"), true);
 	assert.deepEqual([...host.tools.keys()].sort(), ["context_read", "context_search", "context_stats"]);
-	const worker = harness(t, { worker: true });
+	const worker = harness({ worker: true });
 	assert.equal(worker.command(), undefined);
 	assert.equal(worker.tools.size, 0);
 	assert.equal(worker.handlers.size, 0);
 });
 
-test("search pages and source offsets locate long visible text without replaying unrelated messages", async t => {
-	const h = harness(t);
+test("search pages and source offsets locate long visible text without replaying unrelated messages", async () => {
+	const h = harness();
 	const first = await h.callTool("context_search", { query: "alpha", limit: 1 });
 	const second = await h.callTool("context_search", { query: "alpha", offset: first.json.nextOffset });
 	assert.deepEqual(second.json.hits.map((hit: { id: string }) => hit.id), [h.ids.answer, h.ids.user]);
@@ -156,8 +156,8 @@ test("search pages and source offsets locate long visible text without replaying
 	assert.equal((await h.callTool("context_read", { id })).isError, true);
 });
 
-test("agent tools search, read and count only visible branch text, with fresh branch state", async (t) => {
-	const h = harness(t);
+test("agent tools search, read and count only visible branch text, with fresh branch state", async () => {
+	const h = harness();
 	const search = await h.callTool("context_search", { query: "alpha" });
 	assert.equal(search.isError, false);
 	assert.equal(search.json.total, 3);
@@ -205,7 +205,7 @@ test("agent tools search, read and count only visible branch text, with fresh br
 });
 
 test("non-TUI /history prints a bounded text report without changing the session", async (t) => {
-	const rpc = harness(t, { mode: "rpc" });
+	const rpc = harness({ mode: "rpc" });
 	const before = JSON.stringify(rpc.session.getEntries());
 	await rpc.run("alpha");
 	assert.equal(rpc.notices.length, 1);
@@ -218,7 +218,7 @@ test("non-TUI /history prints a bounded text report without changing the session
 	assert.match(rpc.notices[1].text, /0 matches/);
 	assert.match(rpc.notices[1].text, /No matching/);
 
-	const print = harness(t, { mode: "print" });
+	const print = harness({ mode: "print" });
 	const written: string[] = [];
 	const spy = t.mock.method(process.stdout, "write", (text: string) => { written.push(text); return true; });
 	try {
@@ -232,8 +232,8 @@ test("non-TUI /history prints a bounded text report without changing the session
 	assert.equal(print.notices.length, 0);
 });
 
-test("TUI /history prefills a literal query, searches live, filters and inserts into the existing draft without sending", async (t) => {
-	const h = harness(t);
+test("TUI /history prefills a literal query, searches live, filters and inserts into the existing draft without sending", async () => {
+	const h = harness();
 	h.setDraft("pending changes");
 	const before = JSON.stringify(h.session.getEntries());
 	const opened = h.run("alpha");
@@ -266,8 +266,8 @@ test("TUI /history prefills a literal query, searches live, filters and inserts 
 	assert.equal(JSON.stringify(h.session.getEntries()), before);
 });
 
-test("closing with Escape changes nothing; bookmarks persist as branch custom entries and do not add to message history", async (t) => {
-	const h = harness(t);
+test("closing with Escape changes nothing; bookmarks persist as branch custom entries and do not add to message history", async () => {
+	const h = harness();
 	h.setDraft("untouched");
 	const opened = h.run();
 	assert.match(h.draw(), /4 matches/);
@@ -306,8 +306,8 @@ test("closing with Escape changes nothing; bookmarks persist as branch custom en
 	assert.deepEqual([...indexBranch(h.session.getBranch()).bookmarks], []);
 });
 
-test("session_tree and session_shutdown close an open browser and clear the active lock", async (t) => {
-	const h = harness(t);
+test("session_tree and session_shutdown close an open browser and clear the active lock", async () => {
+	const h = harness();
 	for (const event of ["session_tree", "session_shutdown"]) {
 		const opened = h.run("alpha");
 		assert.match(h.draw(), /3 matches/);

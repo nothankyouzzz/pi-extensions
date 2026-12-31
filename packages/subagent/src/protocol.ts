@@ -24,7 +24,10 @@ export const invoke = Type.Object({
 		description: "inherit uses the calling directory (default); share copies tracked edits into a worktree; branch starts a worktree from HEAD.",
 	})),
 	model: Type.Optional(Type.String({ maxLength: 256, pattern: "^[^\\s\\x00-\\x1f]+$",
-		description: "Omit to use the user's worker default. Only override on request with provider/model or inherit for the caller's model.",
+		description: "Omit for the saved model with session, otherwise the worker default. Only override on request with provider/model or inherit for the caller's model.",
+	})),
+	speed: Type.Optional(Type.Enum(["standard", "fast", "ultrafast"] as const, {
+		type: "string", description: "Top-level only. Request acceleration only when explicitly asked; may cost more. Omit for standard. Unsupported tiers fail before the first prompt.",
 	})),
 	fork: Type.Optional(Type.Boolean({ description: "Copy the caller's saved session into the new conversation. Off by default." })),
 	context_ids: Type.Optional(Type.Array(contextId, {
@@ -32,6 +35,12 @@ export const invoke = Type.Object({
 		description: "IDs of earlier visible user/assistant messages from this host's active branch to quote as reference context. Top-level launches only; cannot be combined with fork. Max 8 entries and 16000 characters.",
 	})),
 	count: Type.Optional(Type.Integer({ minimum: 1, maximum: 10 })),
+	session: Type.Optional(Type.String({ maxLength: 4096, pattern: "^(?=.*\\S)[^\\x00-\\x1f\\x7f]+$",
+		description: "Only on explicit request: fork a saved Pi session by .jsonl path or unique ID prefix. Requires confirmation. Uses its cwd and, unless overridden, its model and effort with the selected worker profile and tools. Original stays unchanged. Top level only; omit fork, context_ids, workspace and count.",
+	})),
+	thinking: Type.Optional(Type.Enum(["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const, {
+		type: "string", description: "Only with session: override its recorded thinking level when explicitly requested. Must be supported by the selected model and scope.",
+	})),
 }, strict);
 
 export const manage = Type.Object({
@@ -55,6 +64,7 @@ export const tools = [
 	},
 	{
 		name: "invoke_subagent", label: "Start subagent", parameters: invoke,
+		promptSnippet: "Start a separate conversation only for explicitly requested delegation",
 		description: "Start independent conversations and return IDs immediately. Choose self for the caller's active core tools, or use a type from manage_subagents list. Give each a short role and a complete task. Replies are task data. Use them as you work; do not respond merely to acknowledge progress. Wait to collect pending results directly. context_ids optionally quotes only explicitly selected visible messages from the caller's own branch as reference data.",
 	},
 	{

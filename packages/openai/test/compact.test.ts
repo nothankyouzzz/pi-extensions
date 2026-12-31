@@ -14,12 +14,13 @@ import { replay, type NativeState } from "../src/compact/codex.ts";
 
 // Exercise Pi's actual session projection, provider serialization, SSE parser,
 // compaction and extension dispatch. No real credentials, files or API calls.
-async function fixture(t: TestContext, { keepRecentTokens = 5, targetKeep = 20000, auto = false, fast = false, ws = false, worker = false } = {}) {
+async function fixture(t: TestContext, { keepRecentTokens = 5, targetKeep = 20000, auto = false, fast = false, ws = false, worker = false, workerSpeed = "" } = {}) {
 	const dir = mkdtempSync(join(tmpdir(), "pi-native-"));
 	t.after(() => rmSync(dir, { recursive: true, force: true }));
 	t.mock.property(process, "env", {
 		...process.env, PI_CODING_AGENT_DIR: dir, PI_OFFLINE: "1",
 		PI_SUBAGENT_ID: "", PI_SWARM_MEMBER: "", PI_AGENT_ROLE: worker ? "worker" : "",
+		PI_TEAM_ID: worker ? "test-worker" : "", PI_WORKER_SPEED: workerSpeed,
 	});
 	const calls: { url: string; input: Record<string, unknown>[]; tier?: string; originator: string | null }[] = [];
 	const statuses = new Map<string, string | undefined>();
@@ -57,7 +58,7 @@ async function fixture(t: TestContext, { keepRecentTokens = 5, targetKeep = 2000
 	const runtime = await ModelRuntime.create({ authPath, modelsPath: null, modelsStorePath: join(dir, "cache.json") });
 	t.after(() => runtime.dispose());
 	await runtime.setRuntimeApiKey("openai", "local-test");
-	const owner = runtime.getModel("openai-codex", "gpt-6.3-astra")!;
+	const owner = runtime.getModel("openai-codex", workerSpeed === "ultrafast" ? "gpt-6.2-sol" : "gpt-6.3-astra")!;
 	const other = runtime.getModel("openai", "gpt-6.3-astra")!;
 	assert.ok(owner && other);
 	const settingsManager = SettingsManager.inMemory({
@@ -78,7 +79,7 @@ async function fixture(t: TestContext, { keepRecentTokens = 5, targetKeep = 2000
 			settingsManager, sessionManager: manager, resourceLoader,
 		});
 		t.after(() => session.dispose());
-		await session.bindExtensions({ mode: "tui", onError: e => notices.push(e.error), uiContext: {
+		await session.bindExtensions({ mode: workerSpeed ? "rpc" : "tui", onError: e => notices.push(e.error), uiContext: {
 			setStatus: (key: string, value: string) => statuses.set(key, value),
 			confirm: async () => {
 				control.prompts++;
@@ -98,6 +99,7 @@ async function fixture(t: TestContext, { keepRecentTokens = 5, targetKeep = 2000
 
 test("real provider dispatch keeps Pi identity, applies speed only to foreground turns and isolates usage", async t => {
 	const { session, calls, statuses, other, owner, runtime } = await fixture(t, { fast: true });
+	assert.equal(session.extensionRunner.hasHandlers("turn_end"), false);
 	await session.prompt("foreground");
 	assert.equal(calls[0].originator, "pi");
 	const caps = providerCapabilities(runtime, owner.provider)!;
@@ -188,6 +190,25 @@ test("a worker never inherits UI speed, quota output or new native compactions",
 	assert.ok(calls.every(request => !request.tier && !request.input.some(item => item.type === "compaction_trigger")));
 	assert.equal(statuses.get("provider.speed:openai-codex"), undefined);
 	assert.equal(statuses.get("provider.usage:openai-codex"), undefined);
+});
+
+test("explicit RPC worker speed uses Codex priority on foreground turns only", async t => {
+	const { session, calls, runtime, owner, statuses } = await fixture(t, { worker: true, workerSpeed: "fast" });
+	const speed = providerCapabilities(runtime, owner.provider)?.getSpeed?.(owner);
+	assert.equal(speed?.selected, "fast");
+	assert.ok(speed?.available.includes("fast"));
+	await session.prompt("foreground");
+	await session.compact();
+	await runtime.complete(owner, { messages: [{ role: "user", content: "side question", timestamp: 5 }] }, { sessionId: "side", transport: "sse" });
+	assert.deepEqual(calls.map(c => c.tier), ["priority", undefined, undefined]);
+	assert.equal(statuses.get("provider.speed:openai-codex"), undefined);
+});
+
+test("a supported RPC worker requests ultrafast on follow-ups too", async t => {
+	const { session, calls } = await fixture(t, { worker: true, workerSpeed: "ultrafast" });
+	await session.prompt("check speed");
+	await session.prompt("again");
+	assert.deepEqual(calls.map(c => c.tier), ["ultrafast", "ultrafast"]);
 });
 
 test("a side thread pins one validated checkpoint without serializing it or reusing the parent session", async t => {

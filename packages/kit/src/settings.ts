@@ -1,3 +1,4 @@
+import { onBranchChange } from "./session.ts";
 import { join } from "node:path";
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { isWorker } from "@nothankyouzzz/pi-contracts";
@@ -59,16 +60,19 @@ export function sessionTool(pi: ExtensionAPI, name: string, label: string, acces
 		granted = false;
 	}
 	pi.on("session_start", (_, ctx) => revoke(ctx));
-	pi.on("session_tree", (_, ctx) => revoke(ctx));
+	onBranchChange(pi, (_, ctx) => revoke(ctx));
 	pi.on("session_shutdown", () => { if (granted) select(false); granted = false; });
-	return () => toggle(name, label, access + " Current runtime only.", pi.getActiveTools().includes(name), false, enabled => {
-		if (enabled) {
-			pi.appendEntry(marker, name);
-			register?.();
-		}
-		select(enabled);
-		granted = enabled;
-	}, access + " Enable " + name + " until branch change, reload or exit?");
+	return (): Setting => ({
+		requiresIdle: true,
+		...toggle(name, label, access + " Current runtime only. Change when idle.", pi.getActiveTools().includes(name), false, enabled => {
+			if (enabled) {
+				pi.appendEntry(marker, name);
+				register?.();
+			}
+			select(enabled);
+			granted = enabled;
+		}, access + " Enable " + name + " until branch change, reload or exit?"),
+	});
 }
 
 // Closed sets of small profile choices. The first value is the default.

@@ -5,7 +5,48 @@ import { labels, tiers, type Speed } from "./capabilities.ts";
 import { readPreferences, saveSpeed } from "./preferences.ts";
 import { record, route, type ChatModel, type Target } from "./routes.ts";
 
-export function registerSpeed(pi: ExtensionAPI, advertised: (model: Target) => ReadonlySet<string> | undefined) {
+type Advertised = (model: Target) => ReadonlySet<string> | undefined;
+
+// Workers never register interactive commands, read preferences or publish UI
+// state. The pool verifies this capability before submitting the first prompt.
+function registerWorkerSpeed(pi: ExtensionAPI, advertised: Advertised) {
+	const requested = process.env.PI_TEAM_ID && process.env.PI_WORKER_SPEED;
+	const speed = requested === "fast" || requested === "ultrafast" ? requested : undefined;
+	let active: ExtensionContext | undefined;
+	if (speed) {
+		pi.on("session_start", (_, ctx) => { if (ctx.mode === "rpc") active = ctx; });
+		pi.on("session_shutdown", () => { active = undefined; });
+	}
+	function options(model: Target) {
+		if (!active?.model || active.model.id !== model.id || !route(model) || route(active.model) !== route(model)) return;
+		return tiers(model, advertised(model), route(model) === "openai" && active.modelRegistry.isUsingOAuth(active.model));
+	}
+	return {
+		getSpeed(model: Target) {
+			const available = options(model);
+			if (speed && available?.[speed]) return { selected: speed, available: ["standard", ...Object.keys(available)] };
+		},
+		refresh() { /* Read the current catalog on every foreground request. */ },
+		request(model: Target) {
+			if (!speed) return;
+			const ctx = active;
+			return {
+				apply(body: unknown) {
+					const tier = ctx === active && options(model)?.[speed];
+					if (!tier || !record(body) || body.model !== model.id) {
+						throw new Error(`Worker speed ${speed} is unavailable for this request.`);
+					}
+					if ("service_tier" in body && body.service_tier !== tier) throw new Error("Conflicting worker service tier.");
+					return { ...body, service_tier: tier };
+				},
+				observe() {},
+			};
+		},
+	};
+}
+
+export function registerSpeed(pi: ExtensionAPI, advertised: Advertised) {
+	if (isWorker()) return registerWorkerSpeed(pi, advertised);
 	const path = join(getAgentDir(), "speed.json");
 	const publish = statusPublisher("speed");
 	let active: ExtensionContext | undefined;
@@ -21,7 +62,7 @@ export function registerSpeed(pi: ExtensionAPI, advertised: (model: Target) => R
 	}
 
 	function restore(ctx: ExtensionContext, model = ctx.model) {
-		if (ctx.mode !== "tui" || isWorker()) return;
+		if (ctx.mode !== "tui") return;
 		active = ctx;
 		generation++;
 		delivery = "";
@@ -40,7 +81,29 @@ export function registerSpeed(pi: ExtensionAPI, advertised: (model: Target) => R
 		publish(ctx, model?.provider, speed === "standard" ? undefined : speed);
 	}
 
-	pi.on("session_start", (_, ctx) => restore(ctx));
+	pi.on("session_start", (_, ctx) => {
+		restore(ctx);
+		if (!active) return;
+		// Pi 1.12 has no command visibility hook. Keep explicit invocations
+		// registered and filter only command-name suggestions, not arguments or files.
+		ctx.ui.addAutocompleteProvider?.(current => ({
+			triggerCharacters: current.triggerCharacters,
+			applyCompletion: current.applyCompletion.bind(current),
+			shouldTriggerFileCompletion: current.shouldTriggerFileCompletion?.bind(current),
+			async getSuggestions(lines, row, col, options) {
+				const result = await current.getSuggestions(lines, row, col, options);
+				if (!result || options.signal.aborted || !active) return null;
+				if (options.force || !/^\/\S*$/.test(result.prefix) || lines[row]?.slice(0, col).trimStart() !== result.prefix) return result;
+				const supported = active.model ? selection(active, active.model).options : {};
+				const visible = (name: string) => name !== "fast" && name !== "ultrafast" || !!supported[name];
+				// Enter submits the first fuzzy match. Never turn a manually typed,
+				// unavailable /fast into a billable /ultrafast toggle.
+				if (!visible(result.prefix.slice(1))) return null;
+				const items = result.items.filter(item => visible(item.value));
+				return items.length ? { ...result, items } : null;
+			},
+		}));
+	});
 	pi.on("model_select", ({ model }, ctx) => restore(ctx, model));
 	pi.on("session_shutdown", () => {
 		if (active) publish(active, undefined);

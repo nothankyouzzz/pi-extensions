@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { KeybindingsManager, TUI_KEYBINDINGS, stripTerminalSequences, type TuiMouseEvent } from "@earendil-works/pi-tui";
 import { assertFits, theme } from "../../../test-utils/tui.ts";
-import { createBrowser, type BrowserComponent, type BrowserControls, type BrowserResult } from "../src/browser.ts";
+import { createBrowser, type BrowserControls, type BrowserResult } from "../src/browser.ts";
 import type { HistoryEntry, HistoryIndex } from "../src/history.ts";
 
 function entry(id: string, role: "user" | "assistant", text: string, timestamp?: number): HistoryEntry {
@@ -149,7 +149,7 @@ test("search, role filters, bookmarks, preview and selection work from one keybo
 });
 
 test("copy, bookmark and insert actions are explicit and recover from failures", async () => {
-	const { ui, draw, type, state } = harness();
+	const { ui, draw, state } = harness();
 	assert.equal(state.redraws, 0);
 	// Copy selected message with Alt+C.
 	ui.handleInput!("\x1b[99;3u");

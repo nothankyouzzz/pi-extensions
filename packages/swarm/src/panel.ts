@@ -176,7 +176,9 @@ export async function show(swarm: Swarm, ctx: ExtensionCommandContext, args: str
 				const result = await preview(ctx, {
 					current: () => current() ? swarm.inspect(activeName) : undefined,
 					subscribe(callback) {
-						return swarm.observe(() => { identities.sync(); callback(); });
+						const off = swarm.observe(callback);
+						const detach = swarm.content.watch(() => activeName, callback);
+						return () => { off(); detach(); };
 					},
 					identity: () => identities.id(activeName),
 					allowCloseAll: true,

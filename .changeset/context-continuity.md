@@ -2,4 +2,4 @@
 "@nothankyouzzz/pi-context": minor
 ---
 
-Expose live token headroom, pressure reminders, branch-local checkpoints and opt-in compaction at a safe idle boundary.
+Keep `/context` for users and `context_compact` for confirmed idle requests. Optional `focus` requests a text summary. Remove agent budget and checkpoint tools, pressure reminders and proactive compaction settings.

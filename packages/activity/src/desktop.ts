@@ -4,8 +4,12 @@ import { release as osRelease } from "node:os";
 
 export const DESKTOP_MESSAGES = {
 	attention: "Waiting for your input",
-	failed: "Task failed",
-	finished: "Task completed",
+	failed: "Pi request failed",
+	finished: "Pi reply ready",
+	job_done: "Watched job finished",
+	job_failed: "Watched job failed",
+	job_timed_out: "Watched job timed out",
+	job_matched: "Watched output matched",
 	test: "Pi notification test",
 } as const;
 export type DesktopNoticeKind = keyof typeof DESKTOP_MESSAGES;

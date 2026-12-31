@@ -1,13 +1,15 @@
+import type { CapturedFile } from "@nothankyouzzz/pi-contracts";
 import { realpath, rm } from "node:fs/promises";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import {
 	MAX_FILE_BYTES, MAX_HISTORY_BYTES, MAX_HISTORY_RECORDS, MAX_PENDING, RewindFileError,
 	readTrackedFile, resolveTrackedPath, writeTempCopy, writeTrackedFile, type TrackedPath,
 } from "./files.ts";
 
-export type CaptureTool = "edit" | "write";
+export type CaptureTool = "edit" | "write" | "workspace__edit";
 
 export interface TrackedChange {
+	request?: number;
 	id: number;
 	turn: number;
 	tool: string;
@@ -57,6 +59,7 @@ export class CheckpointBook {
 	private sequence = 0;
 	private turn = 0;
 	private turnSequence = 0;
+	private request = 0;
 	private generationCounter = 0;
 	private pendingCalls = new Map<string, PendingCall>();
 	private baselines = new Map<string, Promise<Baseline | null>>();
@@ -68,9 +71,11 @@ export class CheckpointBook {
 	get size(): number { return this.changes.length; }
 
 	async enable(cwd: string): Promise<void> {
+		const generation = this.generation;
 		const root = await realpath(cwd).catch(() => {
 			throw new RewindFileError("workspace", "Workspace is not accessible.");
 		});
+		if (this.generation !== generation) return;
 		if (this.activeRootValue && this.activeRootValue !== root) this.reset();
 		this.activeRootValue = root;
 		if (!this.enabledFlag) {
@@ -95,12 +100,34 @@ export class CheckpointBook {
 		this.sequence = 0;
 		this.turn = 0;
 		this.turnSequence = 0;
+		this.request = 0;
 		this.generationCounter++;
 		this.clearPending();
 	}
 
 	settle(): void {
 		this.clearPending();
+	}
+
+	beginRequest() { this.request++; }
+
+	/** A user request can span many turns. Empty follow-ups still let the
+	 * user review the most recent request with captured edits. */
+	review(scope: "request" | "session") {
+		const all = this.list();
+		return scope === "session" ? all : all.filter(c => c.request === all[0].request);
+	}
+
+	recordBatch(files: readonly CapturedFile[]) {
+		if (!this.enabledFlag || !this.activeRootValue) return;
+		for (const file of files) {
+			if (file.root !== this.activeRootValue || file.before === file.after) continue;
+			const baseline = { root: file.root, rel: file.path, abs: join(file.root, file.path), before: file.before };
+			for (const old of this.changes) {
+				if (old.root === file.root && old.path === file.path && old.identity === file.previousIdentity) old.identity = file.identity;
+			}
+			this.commit({ turn: this.turn, seq: ++this.sequence, tool: "workspace__edit" }, baseline, file.after, file.identity);
+		}
 	}
 
 	beginTurn(_turnIndex: number): void {
@@ -208,7 +235,7 @@ export class CheckpointBook {
 		}
 	}
 
-	private commit(pending: PendingCall, baseline: Baseline, after: string, identity: string): TrackedChange {
+	private commit(pending: Pick<PendingCall, "tool" | "turn" | "seq">, baseline: Baseline, after: string, identity: string): TrackedChange {
 		const key = `${pending.turn}\0${baseline.abs}`;
 		let change = this.activeRecords.get(key);
 		if (change) {
@@ -222,6 +249,7 @@ export class CheckpointBook {
 		} else {
 			change = {
 				id: this.nextId++,
+				request: this.request,
 				turn: pending.turn,
 				tool: pending.tool,
 				path: baseline.rel,

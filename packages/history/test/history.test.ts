@@ -107,7 +107,7 @@ test("literal search is case-insensitive, newest first, and respects role and li
 });
 
 test("bookmarks come from branch custom entries, newest state wins, and off-branch ids are ignored", () => {
-	const { session, user1, assistant1, user2, assistant2, assistant3 } = fixture();
+	const { session, user1, assistant1, assistant2, assistant3 } = fixture();
 	session.appendCustomEntry(BOOKMARK_ENTRY, { id: assistant1, bookmarked: true });
 	session.appendCustomEntry(BOOKMARK_ENTRY, { id: assistant2, bookmarked: true });
 	session.appendCustomEntry(BOOKMARK_ENTRY, { id: assistant1, bookmarked: false });

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import {
-	SessionManager, type ExtensionAPI, type ExtensionCommandContext, type ExtensionUIContext, type RegisteredCommand,
+	SessionManager, type ExtensionAPI, type ExtensionCommandContext, type RegisteredCommand,
 } from "@earendil-works/pi-coding-agent";
 import { pinsFile } from "../src/bookmarks.ts";
 import extension from "../src/index.ts";

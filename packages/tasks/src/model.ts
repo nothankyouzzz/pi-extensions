@@ -1,5 +1,6 @@
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { plainLine } from "@nothankyouzzz/pi-kit/extension";
+import { legacyReader } from "./legacy.ts";
 
 export const ENTRY_TYPE = "tasks";
 
@@ -31,35 +32,46 @@ export interface TaskState {
 	nextId: number;
 	archived: ReadonlyMap<string, number>;
 	batch: number;
-	autoArchive?: boolean;
 }
 
-export interface TaskPatch {
-	title?: string;
+export interface TaskIndex {
+	all: Map<string, Task>;
+	live: Map<string, Task>;
+	archived: Map<string, number>;
+	nextId: number;
+	batch: number;
+}
+
+export interface TaskInput {
+	name: string;
 	status?: TaskStatus;
 	owner?: string;
 	notes?: string;
-	dependencies?: readonly string[];
+	dependencies?: string[];
+}
+export interface Patch {
+	add?: TaskInput[];
+	update?: (TaskInput & { rename?: string })[];
+	remove?: string[];
 }
 
-export interface CreateInput {
-	title: string;
-	status?: TaskStatus;
-	owner?: string;
-	notes?: string;
-	dependencies?: readonly string[];
+export interface PatchEntry {
+	version: 2;
+	action: "patch";
+	add: Task[];
+	update: Task[];
+	remove: string[];
 }
 
-export type TaskEntry =
+export type TaskEntry = PatchEntry
 	| { version: 1; action: "create" | "update"; task: Task; keepOpen?: true }
 	| { version: 1; action: "remove"; id: string }
 	| { version: 1; action: "archive" };
 
 export interface Mutation {
 	state: TaskState;
-	task: Task;
-	entry?: TaskEntry;
-	changed: boolean;
+	entry?: PatchEntry;
+	closed?: number;
 }
 
 export interface Progress {
@@ -68,12 +80,6 @@ export interface Progress {
 	inProgress: number;
 	pending: number;
 	blocked: number;
-}
-
-export interface TaskDetails extends Task {
-	blocked: boolean;
-	blockedBy: string[];
-	dependents: string[];
 }
 
 const TITLE_LIMIT = 200;
@@ -89,25 +95,6 @@ export function taskView(state: Pick<TaskState, "archived"> & { tasks: readonly 
 	const items = state.tasks.filter(task => state.archived.has(task.id) === archived);
 	if (archived) items.sort((a, b) => state.archived.get(b.id)! - state.archived.get(a.id)!);
 	return items;
-}
-
-// Batches are a view over the branch log, not a second copy of the graph.
-// Replay the same boundaries even for sessions written before archives existed.
-export function fold(state: TaskState, manual = false): TaskState {
-	if (!manual && state.tasks.some(task => task.status !== "completed")) return state;
-	const completed = state.tasks.filter(task => task.status === "completed" && !state.archived.has(task.id));
-	if (!completed.length) return state;
-	const archived = new Map(state.archived);
-	for (const task of completed) archived.set(task.id, state.batch);
-	return { ...state, archived, batch: state.batch + 1 };
-}
-
-function reconcile(state: TaskState, id: string, completed: boolean): TaskState {
-	if (completed) return state.autoArchive === false ? state : fold(state);
-	if (!state.archived.has(id)) return state;
-	const archived = new Map(state.archived);
-	archived.delete(id);
-	return { ...state, archived };
 }
 
 export function isStatus(value: unknown): value is TaskStatus {
@@ -130,11 +117,12 @@ function collapseLine(value: string): string {
 	return plainLine(value).replace(/\s+/g, " ").trim();
 }
 
-function cleanTitle(value: unknown): string {
-	if (typeof value !== "string") throw new Error("title must be a string.");
-	const title = collapseLine(value);
-	if (!title) throw new Error("title must not be blank.");
-	if (title.length > TITLE_LIMIT) throw new Error(`title must be at most ${TITLE_LIMIT} characters.`);
+export function cleanName(value: unknown): string {
+	if (typeof value !== "string") throw new Error("name must be a string.");
+	const title = value.trim();
+	if (plainLine(title) !== title) throw new Error("Task names must be plain, single-line text.");
+	if (!title) throw new Error("name must not be blank.");
+	if (title.length > TITLE_LIMIT) throw new Error(`name must be at most ${TITLE_LIMIT} characters.`);
 	return title;
 }
 
@@ -158,214 +146,160 @@ function cleanNotes(value: unknown): string | undefined {
 	return notes;
 }
 
-function cleanId(value: unknown, field = "id"): string {
-	if (typeof value !== "string") throw new Error(`${field} must be a string.`);
-	const id = value.trim();
-	if (!id) throw new Error(`${field} must not be blank.`);
-	if (id.length > 64 || /[\x00-\x1f\x7f-\x9f]/.test(id)) throw new Error(`${field} is not a valid task ID.`);
-	return id;
-}
-
-function cleanDependencies(value: unknown): string[] {
-	if (!Array.isArray(value)) throw new Error("dependencies must be an array of task IDs.");
-	if (value.length > DEPENDENCY_LIMIT) throw new Error(`At most ${DEPENDENCY_LIMIT} dependencies are allowed.`);
-	const result: string[] = [];
-	const seen = new Set<string>();
-	for (const item of value) {
-		const id = cleanId(item, "dependencies");
-		if (seen.has(id)) continue;
-		seen.add(id);
-		result.push(id);
-	}
-	return result;
-}
-
-function makeTask(id: string, title: string, status: TaskStatus, owner: string | undefined, dependencies: readonly string[], notes: string | undefined): Task {
-	return {
-		id,
-		title,
-		status,
-		...(owner ? { owner } : {}),
-		dependencies: [...dependencies],
-		...(notes ? { notes } : {}),
-	};
-}
-
 function sameTask(a: Task, b: Task): boolean {
 	return a.id === b.id && a.title === b.title && a.status === b.status && a.owner === b.owner
 		&& a.notes === b.notes && a.dependencies.length === b.dependencies.length
 		&& a.dependencies.every((id, i) => id === b.dependencies[i]);
 }
 
-function cloneTask(task: Task): Task {
-	return makeTask(task.id, task.title, task.status, task.owner, task.dependencies, task.notes);
-}
-
-function numericId(id: string): number | undefined {
-	const match = /^t([1-9]\d*)$/.exec(id);
-	if (!match) return undefined;
-	const value = Number(match[1]);
-	return Number.isSafeInteger(value) ? value : undefined;
-}
-
-function bumpCounter(state: TaskState, id: string) {
-	const value = numericId(id);
-	if (value !== undefined) state.nextId = Math.max(state.nextId, value + 1);
-}
-
-export function getTask(state: TaskState, rawId: unknown): Task {
-	const id = cleanId(rawId);
-	const task = state.tasks.find(item => item.id === id);
-	if (!task) throw new Error(`Task ${id} was not found.`);
-	return task;
-}
-
 export function taskMap(tasks: readonly Task[]): Map<string, Task> {
 	return new Map(tasks.map(task => [task.id, task]));
 }
 
-export function unfinishedDependencies(task: Task, byId: ReadonlyMap<string, Task>): string[] {
-	return task.dependencies.filter(id => byId.get(id)?.status !== "completed");
-}
-
 export function isBlocked(task: Task, byId: ReadonlyMap<string, Task>): boolean {
-	return task.status !== "completed" && unfinishedDependencies(task, byId).length > 0;
+	return task.status !== "completed" && task.dependencies.some(id => byId.get(id)?.status !== "completed");
 }
 
-function blockersText(task: Task, byId: ReadonlyMap<string, Task>): string {
-	return task.dependencies
-		.filter(id => byId.get(id)?.status !== "completed")
-		.map(id => `${id} (${byId.get(id)?.status ?? "missing"})`)
-		.join(", ");
+export function named(tasks: readonly Task[], name: string) {
+	const title = cleanName(name);
+	const found = tasks.find(t => t.title === title);
+	if (!found) throw new Error(`Unknown current task: ${title}.`);
+	return found;
 }
 
-function pathTo(from: string, target: string, byId: ReadonlyMap<string, Task>, seen: Set<string>): string[] | undefined {
-	if (from === target) return [from];
-	if (seen.has(from)) return undefined;
-	seen.add(from);
-	for (const dependency of byId.get(from)?.dependencies ?? []) {
-		const rest = pathTo(dependency, target, byId, seen);
-		if (rest) return [from, ...rest];
+function indexNames(tasks: Iterable<Task>) {
+	const names = new Map<string, Task>();
+	for (const task of tasks) {
+		if (names.has(task.title)) throw new Error(`Duplicate task name: ${task.title}.`);
+		names.set(task.title, task);
 	}
-	return undefined;
+	return names;
 }
 
-export function findCycle(tasks: readonly Task[], startId: string): string[] | undefined {
-	const byId = taskMap(tasks);
-	for (const dependency of byId.get(startId)?.dependencies ?? []) {
-		if (dependency === startId) return [startId, startId];
-		const path = pathTo(dependency, startId, byId, new Set([startId]));
-		if (path) return [startId, ...path];
-	}
-	return undefined;
-}
-
-function validateGraph(tasks: readonly Task[], targetId: string) {
-	const byId = taskMap(tasks);
-	const task = byId.get(targetId);
-	if (!task) throw new Error(`Task ${targetId} was not found.`);
-	for (const dependency of task.dependencies) {
-		if (dependency === targetId) throw new Error(`Task ${targetId} cannot depend on itself.`);
-		if (!byId.has(dependency)) throw new Error(`Unknown dependency ${dependency}. Use task_list to see task IDs.`);
-	}
-	const cycle = findCycle(tasks, targetId);
-	if (cycle) {
-		const steps = cycle.slice(0, -1).map((id, index) => `${id} depends on ${cycle[index + 1]}`);
-		throw new Error(`Dependency cycle: ${steps.join(", ")}.`);
-	}
-
-	if (task.status !== "pending") {
-		const blocked = task.dependencies.some(id => byId.get(id)!.status !== "completed");
-		if (blocked) {
-			const verb = task.status === "in_progress" ? "start" : "complete";
-			const count = task.dependencies.filter(id => byId.get(id)!.status !== "completed").length;
-			throw new Error(`Cannot ${verb} ${task.id}: blocked by ${blockersText(task, byId)}. Complete the blocker${count === 1 ? "" : "s"} first.`);
+// Validate the final graph, never intermediate states of a single write.
+function validate(tasks: Map<string, Task>) {
+	const checked = new Set<string>(), path = new Set<string>();
+	function visit(task: Task) {
+		if (checked.has(task.id)) return;
+		if (path.has(task.id)) {
+			const cycle = [...path, task.id].map(id => tasks.get(id)!.title);
+			throw new Error("Dependency cycle: " + cycle.join(" → "));
 		}
-	}
-
-	if (task.status !== "completed") {
-		const active = tasks.filter(other => other.id !== task.id
-			&& other.dependencies.includes(task.id)
-			&& (other.status === "in_progress" || other.status === "completed"));
-		if (active.length) {
-			const list = active.map(other => `${other.id} (${other.status})`).join(", ");
-			throw new Error(`Cannot move ${task.id} to ${task.status}: ${list} depend${active.length === 1 ? "s" : ""} on it.`);
+		path.add(task.id);
+		for (const id of task.dependencies) {
+			const dep = tasks.get(id);
+			if (!dep) throw new Error(`Cannot remove a dependency of ${task.title}. Update its dependencies in the same write.`);
+			if (dep === task) throw new Error(`${task.title} cannot depend on itself.`);
+			visit(dep);
+			if (task.status !== "pending" && dep.status !== "completed") {
+				throw new Error(`Cannot ${task.status === "in_progress" ? "start" : "complete"} ${task.title}: blocked by ${dep.title} (${dep.status}).`);
+			}
 		}
+		path.delete(task.id);
+		checked.add(task.id);
 	}
+	for (const task of tasks.values()) visit(task);
 }
 
-export function createTask(state: TaskState, input: CreateInput): Mutation {
-	if (!input || typeof input !== "object") throw new Error("Task input is required.");
-	const title = cleanTitle(input.title);
-	if (input.status !== undefined && !isStatus(input.status)) {
-		throw new Error(`Invalid status "${String(input.status)}". Use pending, in_progress or completed.`);
+function edit(input: TaskInput & { rename?: string }, id: string, previous?: Task): Task {
+	const title = cleanName(input.rename ?? input.name);
+	const status = input.status ?? previous?.status ?? "pending";
+	if (!isStatus(status)) throw new Error("Invalid status.");
+	const owner = input.owner === undefined ? previous?.owner : cleanOwner(input.owner);
+	const notes = input.notes === undefined ? previous?.notes : cleanNotes(input.notes);
+	return { id, title, status, ...(owner && { owner }), ...(notes && { notes }), dependencies: previous?.dependencies ?? [] };
+}
+
+/** The durable format is keyed by stable identities. Resolve the names only
+ * once, against the original targets and the final namespace respectively. */
+function compilePatch(index: TaskIndex, { add = [], update = [], remove = [] }: Patch): PatchEntry | undefined {
+	if (!add.length && !update.length && !remove.length) throw new Error("Provide tasks to add, update or remove.");
+	const names = indexNames(index.live.values());
+	const touched = new Set<string>();
+	function target(name: string) {
+		const title = cleanName(name);
+		const task = names.get(title);
+		if (!task) throw new Error(`Unknown current task: ${title}.`);
+		if (touched.has(task.id)) throw new Error(`Conflicting changes for ${title}.`);
+		touched.add(task.id);
+		return task;
 	}
-	const status = input.status ?? "pending";
-	const owner = input.owner === undefined ? undefined : cleanOwner(input.owner);
-	const notes = input.notes === undefined ? undefined : cleanNotes(input.notes);
-	const dependencies = input.dependencies === undefined ? [] : cleanDependencies(input.dependencies);
-	const id = `t${state.nextId}`;
-	const task = makeTask(id, title, status, owner, dependencies, notes);
-	const tasks = [...state.tasks, task];
-	validateGraph(tasks, id);
-	const next = reconcile({ ...state, tasks, nextId: state.nextId + 1 }, id, status === "completed");
+	const removed = remove.map(name => target(name).id);
+	const changes = update.map(input => {
+		const task = target(input.name);
+		if (Object.keys(input).length === 1) throw new Error(`No changes specified for ${task.title}.`);
+		return edit(input, task.id, task);
+	});
+	const additions = add.map((input, i) => edit(input, `t${index.nextId + i}`));
+	// The original names have served their purpose. Reuse that index for
+	// resolving forward references; applyPatch validates final uniqueness.
+	for (const id of touched) names.delete(index.live.get(id)!.title);
+	for (const task of [...changes, ...additions]) names.set(task.title, task);
+	function resolve(task: Task, input: TaskInput) {
+		if (input.dependencies === undefined) return;
+		if (input.dependencies.length > DEPENDENCY_LIMIT) throw new Error("Too many dependencies.");
+		task.dependencies = [...new Set(input.dependencies.map(name => {
+			const dep = names.get(cleanName(name));
+			if (!dep) throw new Error(`Unknown dependency: ${name}.`);
+			return dep.id;
+		}))];
+	}
+	additions.forEach((task, i) => resolve(task, add[i]));
+	changes.forEach((task, i) => resolve(task, update[i]));
+	const changed = changes.filter(t => !sameTask(t, index.live.get(t.id)!));
+	if (!changed.length && !removed.length && !additions.length) return;
+	return { version: 2, action: "patch", add: additions, update: changed, remove: removed };
+}
+
+function buildIndex(state: TaskState): TaskIndex {
 	return {
-		state: next,
-		task: cloneTask(task),
-		entry: { version: 1, action: "create", task: cloneTask(task), ...(state.autoArchive === false && { keepOpen: true }) },
-		changed: true,
+		all: taskMap(state.tasks), live: taskMap(taskView(state)), archived: new Map(state.archived),
+		batch: state.batch, nextId: state.nextId,
 	};
 }
 
-export function updateTask(state: TaskState, rawId: unknown, patch: TaskPatch): Mutation {
-	if (!patch || typeof patch !== "object") throw new Error("Task update is required.");
-	const id = cleanId(rawId);
-	const index = state.tasks.findIndex(task => task.id === id);
-	if (index < 0) throw new Error(`Task ${id} was not found.`);
-	const existing = state.tasks[index];
-	const task = cloneTask(existing);
-	let touched = false;
+function snapshot(index: TaskIndex): TaskState {
+	return { tasks: [...index.all.values()], archived: index.archived, batch: index.batch, nextId: index.nextId };
+}
 
-	if (patch.title !== undefined) {
-		task.title = cleanTitle(patch.title);
-		touched = true;
+/** The one v2 transition, for live edits and replay alike. The caller owns
+ * the indexes; validation only copies the active batch, never the archive. */
+function applyPatch(index: TaskIndex, patch: PatchEntry): number | undefined {
+	const next = new Map(index.live);
+	let nextId = index.nextId;
+	if (!patch.add.length && !patch.remove.length && !patch.update.length) throw new Error("Empty patch.");
+	for (const id of patch.remove) if (!next.delete(id)) throw new Error("Unknown removal.");
+	const updated = new Set<string>();
+	for (const task of patch.update) {
+		if (!next.has(task.id) || updated.has(task.id)) throw new Error("Invalid update target.");
+		updated.add(task.id);
+		next.set(task.id, task);
 	}
-	if (patch.status !== undefined) {
-		if (!isStatus(patch.status)) {
-			throw new Error(`Invalid status "${String(patch.status)}". Use pending, in_progress or completed.`);
-		}
-		task.status = patch.status;
-		touched = true;
+	for (const task of patch.add) {
+		if (task.id !== `t${nextId++}` || index.all.has(task.id)) throw new Error("Invalid new task identity.");
+		next.set(task.id, task);
 	}
-	if (patch.owner !== undefined) {
-		const owner = cleanOwner(patch.owner);
-		if (owner === undefined) delete task.owner;
-		else task.owner = owner;
-		touched = true;
-	}
-	if (patch.notes !== undefined) {
-		const notes = cleanNotes(patch.notes);
-		if (notes === undefined) delete task.notes;
-		else task.notes = notes;
-		touched = true;
-	}
-	if (patch.dependencies !== undefined) {
-		task.dependencies = cleanDependencies(patch.dependencies);
-		touched = true;
-	}
-	if (!touched) throw new Error("Nothing to update. Provide title, status, owner, notes or dependencies.");
+	indexNames(next.values());
+	validate(next);
 
-	if (sameTask(existing, task)) return { state, task: existing, changed: false };
-	const tasks = state.tasks.slice();
-	tasks[index] = task;
-	validateGraph(tasks, id);
-	const next = reconcile({ ...state, tasks }, id, task.status === "completed");
-	return {
-		state: next,
-		task: cloneTask(task),
-		entry: { version: 1, action: "update", task: cloneTask(task), ...(state.autoArchive === false && { keepOpen: true }) },
-		changed: true,
-	};
+	for (const id of patch.remove) index.all.delete(id);
+	for (const task of [...patch.update, ...patch.add]) index.all.set(task.id, task);
+	index.nextId = nextId;
+	index.live = next;
+	for (const task of next.values()) if (task.status !== "completed") return;
+	const closed = next.size;
+	for (const id of next.keys()) index.archived.set(id, index.batch);
+	index.batch++;
+	index.live.clear();
+	return closed;
+}
+
+export function writeTasks(state: TaskState, input: Patch): Mutation {
+	const index = buildIndex(state);
+	const entry = compilePatch(index, input);
+	if (!entry) return { state };
+	const closed = applyPatch(index, entry);
+	return { state: snapshot(index), entry, ...(closed !== undefined && { closed }) };
 }
 
 export function readTask(value: unknown): Task | undefined {
@@ -373,7 +307,7 @@ export function readTask(value: unknown): Task | undefined {
 	const item = value as Record<string, unknown>;
 	if (typeof item.id !== "string" || typeof item.title !== "string" || !isStatus(item.status)) return undefined;
 	const id = item.id.trim();
-	const title = collapseLine(item.title);
+	const title = plainLine(item.title);
 	if (!id || !title || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(id)) return undefined;
 	if (!Array.isArray(item.dependencies)) return undefined;
 	const dependencies: string[] = [];
@@ -393,12 +327,18 @@ export function readTask(value: unknown): Task | undefined {
 		if (typeof item.notes !== "string") return undefined;
 		notes = item.notes.split(/\r\n?|\n/).map(line => plainLine(line)).join("\n").trim() || undefined;
 	}
-	return makeTask(id, title, item.status, owner, dependencies, notes);
+	return { id, title, status: item.status, ...(owner && { owner }), dependencies, ...(notes && { notes }) };
 }
 
 export function parseEntry(value: unknown): TaskEntry | undefined {
 	if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
 	const item = value as Record<string, unknown>;
+	if (item.version === 2 && item.action === "patch") {
+		if (!Array.isArray(item.add) || !Array.isArray(item.update) || !Array.isArray(item.remove)) return;
+		const add = item.add.map(readTask), update = item.update.map(readTask);
+		if (add.some(t => !t) || update.some(t => !t) || item.remove.some(id => typeof id !== "string")) return;
+		return { version: 2, action: "patch", add: add as Task[], update: update as Task[], remove: item.remove };
+	}
 	if (item.version !== 1) return undefined;
 	if (item.action === "archive") return { version: 1, action: "archive" };
 	if (item.action === "create" || item.action === "update") {
@@ -415,36 +355,24 @@ export function parseEntry(value: unknown): TaskEntry | undefined {
 
 /** Replay only the entries on one active branch, in root-to-leaf order. */
 export function restoreState(branch: readonly SessionEntry[]): TaskState {
-	let state = emptyState();
+	const index = buildIndex(emptyState());
+	let legacy: ReturnType<typeof legacyReader> | undefined;
 	for (const entry of branch) {
 		if (entry.type !== "custom" || entry.customType !== ENTRY_TYPE) continue;
 		const operation = parseEntry(entry.data);
 		if (!operation) continue;
-		if (operation.action === "archive") {
-			state = fold(state, true);
+		if (operation.version === 1) {
+			legacy ??= legacyReader(index, TITLE_LIMIT);
+			legacy.apply(operation);
 			continue;
 		}
-		if (operation.action === "remove") {
-			bumpCounter(state, operation.id);
-			state.tasks = state.tasks.filter(task => task.id !== operation.id);
-			state = fold(reconcile(state, operation.id, false));
-			continue;
-		}
-		bumpCounter(state, operation.task.id);
-		if (operation.action === "create") {
-			if (state.tasks.some(task => task.id === operation.task.id)) continue;
-			state.tasks.push(operation.task);
-		} else {
-			const index = state.tasks.findIndex(task => task.id === operation.task.id);
-			if (index < 0) continue;
-			state.tasks[index] = operation.task;
-		}
-		// Use the original choice on replay, never retroactively hide an earlier batch.
-		if (!operation.keepOpen || operation.task.status !== "completed") {
-			state = reconcile(state, operation.task.id, operation.task.status === "completed");
-		}
+		legacy?.finish();
+		legacy = undefined;
+		try { applyPatch(index, operation); }
+		catch { /* Skip the entire invalid entry, never a partial mutation. */ }
 	}
-	return state;
+	legacy?.finish();
+	return snapshot(index);
 }
 
 export function filterTasks(tasks: readonly Task[], filter: TaskFilter, graph = tasks): Task[] {
@@ -456,8 +384,8 @@ export function filterTasks(tasks: readonly Task[], filter: TaskFilter, graph = 
 	return tasks.filter(task => task.status === filter);
 }
 
-export function progress(tasks: readonly Task[], graph = tasks): Progress {
-	const byId = taskMap(graph);
+export function progress(tasks: readonly Task[], graph: readonly Task[] | ReadonlyMap<string, Task> = tasks): Progress {
+	const byId = "get" in graph ? graph : taskMap(graph);
 	const result: Progress = { total: tasks.length, completed: 0, inProgress: 0, pending: 0, blocked: 0 };
 	for (const task of tasks) {
 		if (task.status === "completed") result.completed++;
@@ -466,16 +394,6 @@ export function progress(tasks: readonly Task[], graph = tasks): Progress {
 		if (isBlocked(task, byId)) result.blocked++;
 	}
 	return result;
-}
-
-export function taskDetails(task: Task, tasks: readonly Task[]): TaskDetails {
-	const byId = taskMap(tasks);
-	return {
-		...cloneTask(task),
-		blocked: isBlocked(task, byId),
-		blockedBy: unfinishedDependencies(task, byId),
-		dependents: tasks.filter(other => other.dependencies.includes(task.id)).map(other => other.id),
-	};
 }
 
 export function errorMessage(error: unknown): string {

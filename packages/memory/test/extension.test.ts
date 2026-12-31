@@ -440,6 +440,27 @@ test("session changes during memory dialogs prevent stale confirmations", async 
 	host.ctx.ui.confirm = originalConfirm;
 });
 
+test("returning to the same leaf cannot revive an earlier memory confirmation", async t => {
+	const host = createHost(t, setupAgent(t));
+	host.state.confirmQueue.push(true);
+	await host.run("add original");
+	const before = host.doc();
+	const id = before.notes[0].id;
+	host.ctx.ui.confirm = async () => {
+		host.emit("session_tree", { oldLeafId: "a", newLeafId: "b" });
+		host.emit("session_tree", { oldLeafId: "b", newLeafId: "a" });
+		return true;
+	};
+	for (const input of ["add other", `correct ${id} replaced`, `delete ${id}`]) {
+		await host.run(input);
+		assert.deepEqual(host.doc(), before);
+	}
+	const review = host.open();
+	host.key("d");
+	await review.pending;
+	assert.deepEqual(host.doc(), before);
+});
+
 test("malformed storage rejects tool and command without exposing paths or overwriting data", async (t) => {
 	const agent = setupAgent(t);
 	const host = createHost(t, agent);

@@ -2,175 +2,125 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import {
-	ENTRY_TYPE, createTask, emptyState, filterTasks, findCycle, getTask, isFilter, isStatus, parseEntry,
-	parseFilter, progress, restoreState, taskDetails, updateTask, type Task, type TaskEntry, type TaskState,
+	ENTRY_TYPE, emptyState, filterTasks, isFilter, isStatus, parseEntry, parseFilter, progress,
+	restoreState, taskView, writeTasks, type Task, type TaskEntry, type Patch,
 } from "../src/model.ts";
 
 function entry(data: unknown): SessionEntry {
 	return { type: "custom", id: "x", parentId: null, timestamp: "", customType: ENTRY_TYPE, data } as SessionEntry;
 }
 
-function create(state: TaskState, input: Parameters<typeof createTask>[1]): TaskState {
-	return createTask(state, input).state;
-}
-
-function advance(state: TaskState, id: string, patch: Parameters<typeof updateTask>[2]): TaskState {
-	return updateTask(state, id, patch).state;
-}
-
-test("manual-only batches preserve the original choice on replay", () => {
-	const first = createTask({ ...emptyState(), autoArchive: false }, { title: "Keep it", status: "completed" });
-	assert.equal(first.state.archived.size, 0);
-	assert.equal(restoreState([entry(first.entry)]).archived.size, 0);
-	const after = restoreState([entry(first.entry), entry({ version: 1, action: "archive" })]);
-	assert.equal(after.archived.get("t1"), 1);
+test("indexed replay keeps creation order and archive boundaries through reopen and removal", () => {
+	const records = Array.from({ length: 2000 }, (_, i) => entry({ version: 1, action: "create", task: {
+		id: `t${i + 1}`, title: "item", status: "pending", dependencies: [],
+	} }));
+	const change = (id: string, status: string) => entry({ version: 1, action: "update", task: { id, title: "item", status, dependencies: [] } });
+	const state = restoreState([...records, change("t2000", "completed"), change("t1", "completed"),
+		entry({ version: 1, action: "archive" }), change("t1", "pending"), entry({ version: 1, action: "remove", id: "t2" }),
+		change("t1", "completed"), entry({ version: 1, action: "archive" })]);
+	assert.equal(state.nextId, 2001);
+	assert.deepEqual(state.tasks.slice(0, 2).map(t => t.id), ["t1", "t3"]);
+	assert.deepEqual([...state.archived], [["t2000", 1], ["t1", 2]]);
 });
 
-test("create normalizes text, assigns stable IDs and records a create entry", () => {
-	const first = createTask(emptyState(), {
-		title: "  Build\n parser  ",
-		owner: " Alice ",
-		notes: "line one\r\n  line two  ",
-	});
-	assert.equal(first.task.id, "t1");
-	assert.deepEqual(first.task, {
-		id: "t1", title: "Build parser", status: "pending", owner: "Alice",
-		dependencies: [], notes: "line one\nline two",
-	});
-	assert.equal(first.state.nextId, 2);
-	assert.deepEqual(first.entry, { version: 1, action: "create", task: first.task });
-	assert.equal(first.changed, true);
-
-	const second = createTask(first.state, { title: "Docs" });
-	assert.equal(second.task.id, "t2");
-	assert.deepEqual(second.task, { id: "t2", title: "Docs", status: "pending", dependencies: [] });
-	assert.equal(second.state.tasks.length, 2);
-
-	const safe = createTask(emptyState(), { title: "\x1b[31mRed\x1b[0m\x07 task", owner: "Bob\x1b[2J" });
-	assert.equal(safe.task.title, "Red task");
-	assert.equal(safe.task.owner, "Bob");
-	assert.doesNotMatch(JSON.stringify(safe.entry), /\x1b/);
+test("v1 duplicate names are disambiguated deterministically and closed blockers are satisfied", () => {
+	const old = (id: string, title: string, dependencies: string[] = []) => entry({ version: 1, action: "create",
+		task: { id, title, status: id === "t1" ? "completed" : "pending", dependencies } });
+	const history = [old("t1", "A"), old("t2", "A", ["t1"]), old("t3", "A")];
+	const legacy = restoreState(history);
+	assert.deepEqual(taskView(legacy).map(t => t.title), ["A", "A (2)"]);
+	const edit = writeTasks(legacy, { update: [{ name: "A", status: "in_progress" }] });
+	assert.deepEqual(restoreState([...history, entry(edit.entry)]), edit.state);
+	assert.equal(restoreState([old("t1", "A")]).archived.size, 1);
 });
 
-test("create rejects bad fields and unknown dependencies without changing state", () => {
-	const state = create(emptyState(), { title: "Base" });
-	assert.throws(() => createTask(state, { title: "   " }), /title must not be blank/);
-	assert.throws(() => createTask(state, { title: "x".repeat(201) }), /at most 200/);
-	assert.throws(() => createTask(state, { title: "Long", owner: "o".repeat(81) }), /at most 80/);
-	assert.throws(() => createTask(state, { title: "Long", notes: "n".repeat(4001) }), /at most 4000/);
-	assert.throws(() => createTask(state, { title: "Bad", dependencies: ["t9"] }), /Unknown dependency t9/);
-	assert.throws(() => createTask(state, { title: "Bad", status: "done" as never }), /Invalid status/);
-	assert.equal(state.tasks.length, 1);
-	assert.equal(state.nextId, 2);
+test("forward references, renames, owner and notes round trip in one record per patch", () => {
+	const history: SessionEntry[] = [];
+	let state = emptyState();
+	function write(input: Patch) {
+		const change = writeTasks(state, input);
+		assert.equal(change.entry?.version, 2);
+		history.push(entry(change.entry));
+		state = change.state;
+		assert.deepEqual(restoreState(history), state);
+	}
+	write({ add: [
+		{ name: "Test", owner: " Alice ", dependencies: ["Build", "Build"], notes: "line one\r\n line two" },
+		{ name: "Build" }, { name: "Optional" },
+	] });
+	assert.deepEqual(state.tasks[0], { id: "t1", title: "Test", dependencies: ["t2"], owner: "Alice", notes: "line one\nline two", status: "pending" });
+	assert.deepEqual(filterTasks(state.tasks, "blocked"), [state.tasks[0]]);
+	write({ update: [{ name: "Test", status: "in_progress", owner: "", notes: "" },
+		{ name: "Build", rename: "Build API", status: "completed" }],
+		remove: ["Optional"], add: [{ name: "Docs", dependencies: ["Build API"] }] });
+	assert.equal(state.tasks[0].owner, undefined);
+	assert.equal(state.tasks[0].notes, undefined);
+	assert.deepEqual(state.tasks.map(t => t.dependencies), [["t2"], [], ["t2"]]);
+	assert.deepEqual(progress(state.tasks), { total: 3, completed: 1, inProgress: 1, pending: 1, blocked: 0 });
+	assert.equal(writeTasks(state, { update: [{ name: "Docs", status: "pending" }] }).state, state);
+	write({ update: [{ name: "Test", dependencies: [] }, { name: "Docs", dependencies: [] }], remove: ["Build API"] });
+	write({ update: [{ name: "Test", status: "completed" }, { name: "Docs", status: "completed" }] });
+	assert.equal(taskView(state).length, 0);
+	write({ add: [{ name: "Docs" }] });
+	assert.equal(taskView(state)[0].id, "t5");
+	write({ remove: ["Docs"] });
+	assert.equal(taskView(state).length, 0);
 });
 
-test("dependencies deduplicate, validate self-references and reject real cycles", () => {
-	let state = create(emptyState(), { title: "One" });
-	state = create(state, { title: "Two", dependencies: ["t1", "t1"] });
-	assert.deepEqual(state.tasks[1].dependencies, ["t1"]);
-	state = create(state, { title: "Three", dependencies: ["t2"] });
-
-	assert.throws(() => updateTask(state, "t1", { dependencies: ["t1"] }), /cannot depend on itself/);
-	assert.throws(() => updateTask(state, "t1", { dependencies: ["t9"] }), /Unknown dependency t9/);
-	assert.throws(() => updateTask(state, "t1", { dependencies: ["t3"] }),
-		/Dependency cycle: t1 depends on t3, t3 depends on t2, t2 depends on t1/);
-	assert.deepEqual(findCycle(state.tasks, "t1"), undefined);
-	const cyclic = [
-		{ id: "t1", title: "One", status: "pending" as const, dependencies: ["t2"] },
-		{ id: "t2", title: "Two", status: "pending" as const, dependencies: ["t1"] },
-	];
-	assert.deepEqual(findCycle(cyclic, "t1"), ["t1", "t2", "t1"]);
-	assert.equal(state.tasks[0].dependencies.length, 0, "failed update leaves state untouched");
+test("reject the entire final graph on invalid input, cycles, duplicate targets or blocked work", () => {
+	const state = writeTasks(emptyState(), { add: [{ name: "A" }, { name: "B", dependencies: ["A"] }] }).state;
+	const original = structuredClone(state);
+	for (const [patch, message] of [
+		[{}, /Provide/], [{ add: [{ name: "  " }] }, /blank/], [{ add: [{ name: "x".repeat(201) }] }, /at most/],
+		[{ add: [{ name: "C", owner: "x".repeat(81) }] }, /at most/], [{ add: [{ name: "C", notes: "x".repeat(4001) }] }, /at most/],
+		[{ add: [{ name: " A " }] }, /Duplicate/], [{ update: [{ name: "B", rename: "A" }] }, /Duplicate/],
+		[{ remove: ["A"] }, /dependency/], [{ remove: ["a"] }, /Unknown/],
+		[{ update: [{ name: "A", status: "completed" }], remove: ["A"] }, /Conflicting/],
+		[{ update: [{ name: "B" }] }, /No changes/], [{ update: [{ name: "B", status: "in_progress" }] }, /blocked/],
+		[{ update: [{ name: "B", status: "completed" }] }, /blocked/],
+		[{ update: [{ name: "A", dependencies: ["A"] }] }, /itself/],
+		[{ update: [{ name: "A", dependencies: ["C"] }] }, /Unknown dependency/],
+		[{ add: [{ name: "C", dependencies: ["B"] }], update: [{ name: "A", dependencies: ["C"] }] }, /cycle/],
+	] as [Patch, RegExp][]) {
+		assert.throws(() => writeTasks(state, patch), message);
+		assert.deepEqual(state, original);
+	}
+	const active = writeTasks(state, { update: [{ name: "A", status: "completed" }, { name: "B", status: "in_progress" }] }).state;
+	assert.throws(() => writeTasks(active, { update: [{ name: "A", status: "pending" }] }), /blocked/);
 });
 
-test("blocked work cannot start or complete until its blockers are completed", () => {
-	let state = create(emptyState(), { title: "Design" });
-	state = create(state, { title: "Build", dependencies: ["t1"] });
-
-	assert.throws(() => updateTask(state, "t2", { status: "in_progress" }),
-		/Cannot start t2: blocked by t1 \(pending\)\. Complete the blocker first\./);
-	assert.throws(() => updateTask(state, "t2", { status: "completed" }),
-		/Cannot complete t2: blocked by t1 \(pending\)/);
-	assert.throws(() => createTask(state, { title: "Blocked", dependencies: ["t1"], status: "in_progress" }),
-		/Cannot start t3: blocked by t1 \(pending\)/);
-	assert.equal(state.tasks[1].status, "pending");
-
-	state = advance(state, "t1", { status: "completed" });
-	assert.equal(state.tasks[1].status, "pending", "completing a blocker does not start dependents");
-	assert.equal(taskDetails(state.tasks[1], state.tasks).blocked, false);
-	state = advance(state, "t2", { status: "in_progress" });
-	state = advance(state, "t2", { status: "completed" });
-	assert.equal(state.tasks[1].status, "completed");
+test("only the final state closes a batch; malformed patches are skipped in full", () => {
+	const first = writeTasks(emptyState(), { add: [{ name: "One" }] });
+	const second = writeTasks(first.state, { update: [{ name: "One", status: "completed" }], add: [{ name: "Two" }] });
+	assert.equal(second.state.batch, 1);
+	assert.equal(taskView(second.state).length, 2);
+	const bad = { ...second.entry, add: [{ ...second.entry!.add[0], dependencies: ["t8"] }] };
+	assert.deepEqual(restoreState([entry(first.entry), entry(bad)]), first.state);
+	const last = writeTasks(second.state, { remove: ["Two"] });
+	assert.equal(last.closed, 1);
+	assert.deepEqual(restoreState([first, second, last].map(m => entry(m.entry))), last.state);
 });
 
-test("reopening a blocker is refused while work depends on it", () => {
-	let state = create(emptyState(), { title: "One" });
-	state = create(state, { title: "Two", dependencies: ["t1"] });
-	state = advance(state, "t1", { status: "completed" });
-	state = advance(state, "t2", { status: "completed" });
-	assert.throws(() => updateTask(state, "t1", { status: "pending" }),
-		/Cannot move t1 to pending: t2 \(completed\) depends on it\./);
-	assert.throws(() => updateTask(state, "t1", { status: "in_progress" }),
-		/Cannot move t1 to in_progress: t2 \(completed\) depends on it\./);
-
-	let pending = create(emptyState(), { title: "One" });
-	pending = create(pending, { title: "Two", dependencies: ["t1"] });
-	pending = advance(pending, "t1", { status: "completed" });
-	pending = advance(pending, "t1", { status: "pending" });
-	assert.equal(pending.tasks[0].status, "pending");
-	assert.equal(taskDetails(pending.tasks[1], pending.tasks).blocked, true);
-	assert.throws(() => updateTask(pending, "t2", { status: "in_progress" }), /blocked by t1 \(pending\)/);
-});
-
-test("update handles ownership, notes, dependency clearing and no-op writes", () => {
-	let state = create(emptyState(), { title: "One", owner: "Alice", notes: "private" });
-	state = create(state, { title: "Two" });
-	state = advance(state, "t2", { dependencies: ["t1"], owner: "Bob" });
-
-	const clear = updateTask(state, "t2", { owner: "", notes: "", dependencies: [] });
-	assert.equal(clear.changed, true);
-	assert.equal(clear.task.owner, undefined);
-	assert.equal(clear.task.notes, undefined);
-	assert.deepEqual(clear.task.dependencies, []);
-	assert.equal("owner" in clear.task, false);
-	assert.equal("notes" in clear.task, false);
-
-	const unchanged = updateTask(state, "t2", { title: "Two", status: "pending" });
-	assert.equal(unchanged.changed, false);
-	assert.equal(unchanged.entry, undefined);
-	assert.equal(unchanged.state, state);
-
-	assert.throws(() => updateTask(state, "t9", { title: "Missing" }), /Task t9 was not found/);
-	assert.throws(() => updateTask(state, "t1", {}), /Nothing to update/);
-	assert.throws(() => updateTask(state, "t1", { status: "done" as never }), /Invalid status/);
-	assert.throws(() => getTask(state, "t9"), /Task t9 was not found/);
-	assert.equal(getTask(state, "t1").title, "One");
-});
-
-test("filters, progress, blockers and details describe the dependency graph", () => {
-	let state = create(emptyState(), { title: "Done" });
-	state = create(state, { title: "Active", dependencies: ["t1"] });
-	state = create(state, { title: "Waiting", dependencies: ["t2"] });
-	state = create(state, { title: "Ready" });
-	state = advance(state, "t1", { status: "completed" });
-	state = advance(state, "t2", { status: "in_progress" });
-
-	assert.deepEqual(progress(state.tasks), { total: 4, completed: 1, inProgress: 1, pending: 2, blocked: 1 });
-	assert.deepEqual(filterTasks(state.tasks, "all").map(t => t.id), ["t1", "t2", "t3", "t4"]);
-	assert.deepEqual(filterTasks(state.tasks, "pending").map(t => t.id), ["t3", "t4"]);
-	assert.deepEqual(filterTasks(state.tasks, "in_progress").map(t => t.id), ["t2"]);
-	assert.deepEqual(filterTasks(state.tasks, "completed").map(t => t.id), ["t1"]);
-	assert.deepEqual(filterTasks(state.tasks, "blocked").map(t => t.id), ["t3"]);
-
-	const active = taskDetails(state.tasks[1], state.tasks);
-	assert.deepEqual(active.blockedBy, []);
-	assert.deepEqual(active.dependents, ["t3"]);
-	assert.equal(active.blocked, false);
-	const waiting = taskDetails(state.tasks[2], state.tasks);
-	assert.deepEqual(waiting.blockedBy, ["t2"]);
-	assert.equal(waiting.blocked, true);
-	const ready = taskDetails(state.tasks[3], state.tasks);
-	assert.equal(ready.blocked, false);
+test("live and replayed plans agree at every boundary, including swaps and reused names", () => {
+	let state = emptyState();
+	const log: SessionEntry[] = [];
+	function write(patch: Patch) {
+		const change = writeTasks(state, patch);
+		if (change.entry) log.push(entry(structuredClone(change.entry)));
+		state = change.state;
+		assert.deepEqual(restoreState(log), state);
+	}
+	for (let i = 0; i < 12; i++) {
+		write({ add: [{ name: "B", dependencies: ["A"] }, { name: "A" }] });
+		write({ update: [{ name: "A", rename: "B", status: "completed" }, { name: "B", rename: "A", status: "in_progress" }] });
+		write({ update: [{ name: "A", status: "completed", dependencies: [] }],
+			remove: ["B"], add: [{ name: "B", dependencies: ["A"] }] });
+		write({ update: [{ name: "B", status: "completed" }] });
+		write({ add: [{ name: "A" }] });
+		write({ remove: ["A"] });
+	}
+	assert.equal(state.nextId, 49);
+	assert.equal(state.batch, 25);
 });
 
 test("restore replays only task entries from the supplied branch, including around compaction", () => {

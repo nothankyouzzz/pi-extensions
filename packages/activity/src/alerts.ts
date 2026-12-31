@@ -45,9 +45,12 @@ export function desktopAlerts(options: DesktopNotifierOptions | undefined, write
 	}
 
 	function notify(kind: Exclude<DesktopNoticeKind, "test">, alreadyRang = false, allowFocused = false, generic = false) {
-		if (!enabled || (!allowFocused && focus?.state === "focused")) return;
+		const state = focus?.state;
+		if (!enabled || (!allowFocused && state === "focused")) return;
 		const token = generation;
-		void notifier.notify(kind, { allowFocused, generic }).then(status => {
+		// Tabs share a window. Only use Windows as a fallback when the
+		// terminal has not told us which tab or pane has focus.
+		void notifier.notify(kind, { allowFocused: allowFocused || state === "unfocused", generic }).then(status => {
 			if (token !== generation || alreadyRang || status === "sent" || status === "skipped") return;
 			write("\x07");
 		});

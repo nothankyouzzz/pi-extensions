@@ -71,7 +71,16 @@ Desktop alerts are off by default. In the interactive Pi TUI:
 
 The on/off preference lives in `activity.json` in the Pi agent directory. For one launch, `pi --activity-desktop` overrides the saved preference without changing it. The first alert also installs the identity if needed. Other enabled profiles or a future opt-in can register it again.
 
-While the terminal is unfocused, a request for input, a failure, or a successful activity lasting at least 30 seconds can show one banner. The messages are fixed: **Waiting for your input**, **Task failed**, or **Task completed**. No prompts, commands, labels, tool output or working directories are handed to Windows. Repeated state changes and notices already delivered by Jobs are suppressed.
+Desktop alerts are narrower than in-app notices. With alerts enabled and focus filtering on, these are the automatic banners when you are away:
+
+| Trigger | Event-only text |
+| --- | --- |
+| The main reply settles successfully after at least 30 seconds, including retries and continuations | **Pi reply ready** |
+| The main request ends in an error, not a cancellation | **Pi request failed** |
+| A question, blocking input or approval needs you (including Plan review and Goal confirmation) | **Waiting for your input** |
+| An explicit [`/jobs watch`](../jobs#one-shot-watches) fires, even for a short job | **Watched job finished**, **Watched job failed**, **Watched job timed out** or **Watched output matched** |
+
+Only the main run has a completion timer. A pending question from that run takes precedence over a competing completion. Tasks, workers, ordinary jobs and intermediate check failures stay in Pi. A failure in the same 350 ms batch as a question does not turn the question into a desktop error. The job-failure preference controls ordinary in-app warnings, not explicit watches. No prompts, commands, labels, output, match phrases, IDs or working directories are handed to Windows.
 
 Windows PowerShell is only the transport. Pi uses the current user's `HKCU\Software\Classes\AppUserModelId\Pi.Activity` and `%LOCALAPPDATA%\Pi.Activity\pi.png` ([Pi website icon and license](src/windows/ICON-LICENSE.md)). No administrator rights, protocol handler, scheduled task or startup service are needed. The executable is the built-in Windows PowerShell under `C:\Windows\System32` (on WSL, `/mnt/c/Windows/System32`). A terminal bell is the fallback when the transport is unavailable; Windows can still silence accepted alerts.
 
@@ -84,10 +93,10 @@ Windows PowerShell is only the transport. Pi uses the current user's `HKCU\Softw
 - Display metadata only: publishers are responsible for keeping labels and details free of prompts, payloads, logs and credentials.
 - The activity list is not a history. Completed and failed entries remain until removed, evicted by the 200-entry bound, or the session/tree/shutdown clears them.
 - The overlay is available only in interactive TUI mode. In RPC mode with UI, `/activity` reports that it requires interactive Pi.
-- Foreground detection combines terminal focus reports and a conservative Windows window check. Another terminal or editor in front may suppress an alert. Multiplexers, SSH, ambiguous windows and Windows foreground restrictions can prevent click-to-return. The 30-second activity threshold resets on tree, session change and shutdown.
+- Terminal focus reports take precedence, including when switching tabs within one window. Until the first report, Windows suppresses an alert only when a single matching WezTerm or Windows Terminal window is in front. With ambiguous or unknown windows an alert may appear even while focused. Other terminals and VS Code are not assumed to be Pi. Multiplexers, SSH and Windows foreground restrictions can limit click-to-return.
 
 ### Manual desktop check
 
-Enable alerts, run `/activity desktop test` and check for the Pi name and icon. For the automatic path, in a trusted throwaway project approve `/jobs start node -e "setTimeout(()=>{},31000)"`. Focus a non-terminal window. Expect one **Task completed** banner with no command text. Click while visible to test returning to the terminal. Repeat with the terminal in front (no automatic toast). The [automated tests](test/desktop.test.ts) stub the transport; they never send real alerts.
+With desktop alerts enabled, run `/activity desktop test` to check the Pi name and icon. For the automatic path, in a trusted throwaway project approve `/jobs start node -e "setTimeout(()=>{},15000)"`, run `/jobs watch j1` with the returned ID and switch away. Expect one **Watched job finished** banner. Repeat without a watch, or with Pi focused: expect no automatic banner. The [automated tests](test/desktop.test.ts) stub the transport; they never send real alerts.
 
 [MIT + No Capture (MITNC-1.1)](../../LICENSE) · source available, not OSI open source.

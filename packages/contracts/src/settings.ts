@@ -10,6 +10,8 @@ export interface Setting {
 	values?: readonly string[];
 	fallback?: string;
 	/** Separate focus scopes can safely reuse a key. */
+	/** Editing changes the active tool set or other run-scoped state. */
+	requiresIdle?: boolean;
 	shortcut?: { scope: string; active: string };
 	confirm?(value: string): string | undefined;
 	apply(value: string, ctx: ExtensionCommandContext): void | Promise<void>;

@@ -1,15 +1,12 @@
-import { constants } from "node:fs";
-import { open } from "node:fs/promises";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionCommandContext, SessionInfo } from "@earendil-works/pi-coding-agent";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { customRoot, projectSessions } from "./scope.ts";
-import { sessionFiles } from "@nothankyouzzz/pi-kit/session-files";
 import { Type } from "typebox";
 import { isWorker } from "@nothankyouzzz/pi-contracts";
 import { visibleMessage } from "./history.ts";
 import { createSearchPanel } from "./search-ui.ts";
-import { offerSettings, sessionTool, showError, sessionGuard } from "@nothankyouzzz/pi-kit/extension";
+import { jsonResult, offerSettings, readJsonlRange, sessionFiles, sessionTool, showError, sessionGuard } from "@nothankyouzzz/pi-kit/extension";
 import { excerpt, formatTime, sanitizeLine } from "./text.ts";
 
 export const SEARCH_AGENT_FLAG = "history-search-agent";
@@ -24,7 +21,6 @@ const DEFAULT_MAX_TOTAL_BYTES = 64 * 1024 * 1024;
 const DEFAULT_MAX_LINE_BYTES = 1024 * 1024;
 const AGENT_MAX_TOTAL_BYTES = 16 * 1024 * 1024;
 const SNIPPET_CHARS = 140;
-const CHUNK_BYTES = 64 * 1024;
 
 export interface SearchableSession {
 	path: string;
@@ -88,72 +84,6 @@ const throwIfAborted = (signal?: AbortSignal) => { if (signal?.aborted) throw ab
 const errorText = (error: unknown) => sanitizeLine(error instanceof Error ? error.message : "Unexpected error.").trim() || "Unexpected error.";
 const timeOf = (value: number | Date | undefined) => value instanceof Date ? value.getTime() : typeof value === "number" ? value : 0;
 
-interface LineLimits { maxBytes: number; maxLineBytes: number; signal?: AbortSignal }
-
-/** Read one JSONL file in bounded UTF-8 chunks. The callback may return false to stop. */
-async function readJsonLines(path: string, onLine: (line: string) => boolean | void, limits: LineLimits) {
-	throwIfAborted(limits.signal);
-	const handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
-	let bytes = 0, truncated = false, stopped = false;
-	try {
-		const stat = await handle.stat();
-		if (!stat.isFile()) throw new Error("Not a session file.");
-		throwIfAborted(limits.signal);
-		const cap = Math.max(0, Math.min(limits.maxBytes, stat.size));
-		const cut = stat.size > cap;
-		truncated = cut;
-		const chunk = Buffer.allocUnsafe(Math.min(CHUNK_BYTES, Math.max(1, cap)));
-		const decoder = new TextDecoder("utf-8");
-		// Preserve the newest turns of oversized sessions, not their oldest prefix.
-		const start = stat.size - cap;
-		let line = "", lineBytes = 0, skipping = cut;
-		if (cut && cap) {
-			const prefix = Buffer.alloc(1);
-			await handle.read(prefix, 0, 1, start - 1);
-			skipping = prefix[0] !== 10;
-		}
-		const append = (part: string) => {
-			if (skipping || !part) return;
-			const size = Buffer.byteLength(part);
-			if (lineBytes + size > limits.maxLineBytes) {
-				line = ""; lineBytes = 0; skipping = true; truncated = true;
-				return;
-			}
-			line += part; lineBytes += size;
-		};
-		const feed = (text: string) => {
-			let pos = 0;
-			while (pos < text.length && !stopped) {
-				const nl = text.indexOf("\n", pos);
-				if (nl < 0) { append(text.slice(pos)); break; }
-				append(text.slice(pos, nl));
-				if (!skipping) {
-					const complete = line.endsWith("\r") ? line.slice(0, -1) : line;
-					line = ""; lineBytes = 0;
-					if (complete.trim() && onLine(complete) === false) stopped = true;
-				} else { line = ""; lineBytes = 0; skipping = false; }
-				pos = nl + 1;
-			}
-		};
-		let remaining = cap;
-		while (remaining > 0 && !stopped) {
-			throwIfAborted(limits.signal);
-			const { bytesRead } = await handle.read(chunk, 0, Math.min(chunk.length, remaining), start + bytes);
-			if (!bytesRead) break;
-			bytes += bytesRead; remaining -= bytesRead;
-			feed(decoder.decode(chunk.subarray(0, bytesRead), { stream: true }));
-		}
-		if (!stopped) {
-			feed(decoder.decode());
-			if (!skipping && line.trim()) {
-				const complete = line.endsWith("\r") ? line.slice(0, -1) : line;
-				if (complete.trim()) onLine(complete);
-			}
-		}
-	} finally { await handle.close(); }
-	return { bytes, truncated, stopped };
-}
-
 /** Search visible user/assistant text in saved JSONL files, newest sessions and entries first. */
 export async function searchSessionFiles(sessions: readonly SearchableSession[], options: SessionSearchOptions): Promise<SessionSearchResult> {
 	const query = sanitizeLine(options.query).trim();
@@ -180,7 +110,7 @@ export async function searchSessionFiles(sessions: readonly SearchableSession[],
 		const found: SessionSearchHit[] = [];
 		let matches = 0;
 		try {
-			const stream = await readJsonLines(session.path, line => {
+			const stream = await readJsonlRange(session.path, line => {
 				let entry: unknown;
 				try { entry = JSON.parse(line); } catch { return; }
 				if (!entry || typeof entry !== "object" || (entry as { type?: unknown }).type !== "message") return;
@@ -221,7 +151,7 @@ export async function searchSessionFiles(sessions: readonly SearchableSession[],
 export async function readCitedMessage(path: string, entryId: string, options: { signal?: AbortSignal; maxFileBytes?: number; maxLineBytes?: number } = {}): Promise<CitedMessage | undefined> {
 	let cited: CitedMessage | undefined;
 	try {
-		await readJsonLines(path, line => {
+		await readJsonlRange(path, line => {
 			let entry: unknown;
 			try { entry = JSON.parse(line); } catch { return; }
 			if (!entry || typeof entry !== "object" || (entry as { type?: unknown }).type !== "message") return;
@@ -287,13 +217,6 @@ const agentSearchParameters = Type.Object({
 	limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 20, description: "Maximum hits to return (default 8). Newest sessions and messages first." })),
 }, { additionalProperties: false });
 
-function jsonResult(data: unknown, isError = false) {
-	const result: { content: { type: "text"; text: string }[]; details: undefined; isError?: boolean } = {
-		content: [{ type: "text", text: JSON.stringify(data) }], details: undefined,
-	};
-	if (isError) result.isError = true;
-	return result;
-}
 const errorResult = (message: string) => jsonResult({ error: sanitizeLine(message).trim() }, true);
 
 export function registerSearch(pi: ExtensionAPI, deps: SearchDeps = defaultSearchDeps) {
@@ -319,6 +242,9 @@ export function registerSearch(pi: ExtensionAPI, deps: SearchDeps = defaultSearc
 			description: "Search visible user and assistant text in this project's saved sessions only. Literal, case-insensitive substring matching. Newest sessions and messages first. Excludes hidden thinking, tool calls and results, shell entries, summaries and extension messages. Returns citations with the stable session path and entry id plus a short snippet. Never reads other projects or modifies sessions.",
 			promptSnippet: "Search this project's saved sessions for visible user or assistant text",
 			parameters: agentSearchParameters,
+			outputSchema: Type.Object({ query: Type.String(), scope: Type.String(), shown: Type.Integer(),
+				hits: Type.Array(Type.Object({ path: Type.String(), entryId: Type.String(), role: Type.String(), snippet: Type.String() })),
+				limited: Type.Boolean(), truncated: Type.Boolean(), skippedFiles: Type.Integer() }),
 			executionMode: "sequential",
 			async execute(_callId, args, signal, _onUpdate, ctx) {
 				signal?.throwIfAborted();

@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { trackActivity, interactivePool } from "../dist/binding.js";
+import { trackActivity, interactivePool, previewUpdates } from "../dist/binding.js";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { callHost, type PoolOptions, type WorkerInfo, type WorkerOptions, WorkerPool } from "../dist/index.js";
 
@@ -20,6 +20,23 @@ test("busy count is scoped to a pool and changes only at work boundaries", () =>
 	update("first", "stopped");
 	assert.deepEqual(counts, [1, 2, 1, 0]);
 	assert.equal(updates, 105);
+});
+
+test("content notifications coalesce only for the selected preview and stop on dispose", t => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const content = previewUpdates();
+	let frames = 0;
+	const off = content.watch(() => "active", () => frames++);
+	content.changed("other");
+	t.mock.timers.tick(20);
+	assert.equal(frames, 0);
+	for (let i = 0; i < 1000; i++) content.changed("active");
+	t.mock.timers.tick(20);
+	assert.equal(frames, 1);
+	content.changed("active");
+	off();
+	t.mock.timers.tick(20);
+	assert.equal(frames, 1);
 });
 
 test("interactive workers publish transitions but never stream private content to the activity bus", () => {
@@ -69,6 +86,7 @@ interface Inspection {
 	systemFile: string;
 	system: string;
 	mode: number;
+	speed?: string;
 	role: string;
 	kind: string;
 	id: string;
@@ -130,6 +148,51 @@ test("reserves synchronously, starts privately and resumes the reported worker s
 	assert.deepEqual(settled.map(info => info.state), ["idle", "failed", "idle"]);
 });
 
+test("confirmed session copies reject clamped effort and disclose no raw provider errors on incompatible replay", async t => {
+	const { options, pool, wait } = setup(t);
+	const saved = { ...options, model: "stub/one", thinking: "high", confirmedFork: true, sessionDir: options.cwd,
+		fork: join(options.cwd, "snapshot.tmp") };
+	await assert.rejects(pool.start({ ...saved, fork: undefined }, "task"), /requires a snapshot/);
+	await assert.rejects(pool.start({ ...saved, env: { ...saved.env, SCENARIO: "clamped" } }, "task"), /thinking level/);
+	await pool.kill(options.id);
+	await assert.rejects(pool.start({ ...saved, sessionDir: join(options.cwd, "elsewhere") }, "task"), /private session copy/);
+	await pool.kill(options.id);
+	await pool.start(saved, "error");
+	const result = await wait();
+	assert.match(result.error!, /encrypted reasoning/);
+	assert.doesNotMatch(result.error!, /sensitive/);
+	await assert.rejects(pool.send(options.id, "refuse"), /encrypted reasoning/);
+});
+
+test("worker speed requires child provider confirmation on every start, never inherited environment", async t => {
+	const { options, pool, wait } = setup(t, {
+		onRequest: async (_, action, value) => {
+			assert.equal(action, "inspect");
+			assert.equal((value as Inspection).speed, undefined);
+		},
+	});
+	const env = { ...options.env, SCENARIO: "speed" };
+	await assert.rejects(pool.start({ ...options, speed: "bad" as "fast" }, "fail"), /Invalid worker speed/);
+	await assert.rejects(pool.start({ ...options, speed: "fast" }, "fail"), /fast is unavailable/);
+	await pool.kill(options.id);
+	await assert.rejects(pool.start({ ...options, env, speed: "ultrafast" }, "fail"), /ultrafast is unavailable/);
+	await pool.kill(options.id);
+	await pool.start({ ...options, env, speed: "fast" }, "stop");
+	await wait();
+	await pool.kill(options.id);
+	await pool.start({ ...options, env, speed: "fast" }, "crash");
+	assert.equal((await wait()).state, "failed");
+	await pool.send(options.id, "again");
+	assert.equal((await wait()).text, "again");
+	await assert.rejects(pool.setModel(options.id, "stub/two"), /accelerated/);
+	await pool.kill(options.id);
+	for (const speed of [undefined, "standard"] as const) {
+		await pool.start({ ...options, speed, env: { ...env, SCENARIO: "inspect", PI_WORKER_SPEED: "ultrafast" } }, "handled");
+		assert.equal((await wait()).state, "idle");
+		await pool.kill(options.id);
+	}
+});
+
 test("empty tools disable all defaults and MCP requires explicit opt-in", async t => {
 	const inspections: Inspection[] = [];
 	const { options, pool } = setup(t, {
@@ -158,6 +221,38 @@ test("the opt-in local preview keeps ordered display data out of model-facing wo
 	assert.match(JSON.stringify(view), /tool output/);
 	await pool.kill("alpha");
 	assert.equal(pool.transcript("alpha"), undefined);
+});
+
+test("a content subscriber avoids partial snapshots without delaying settlement", async t => {
+	const updates: string[] = [], changes: WorkerInfo[] = [], settled: WorkerInfo[] = [];
+	const { pool, options, wait } = setup(t, {
+		onContent: id => updates.push(id), onChange: info => changes.push(info), onSettled: info => settled.push(info),
+		onRequest: async () => {},
+	});
+	await pool.start(options, "stream");
+	const result = await wait();
+	assert.ok(updates.length && updates.every(id => id === options.id));
+	assert.ok(!changes.some(info => info.text === "partial"));
+	assert.deepEqual(settled, [result]);
+});
+
+test("a prompt acknowledgement after a delta publishes state, not the unfinished reply", async t => {
+	const release = gate();
+	const changes: WorkerInfo[] = [], settled: WorkerInfo[] = [];
+	const { pool, options, wait } = setup(t, {
+		onContent: () => {}, onChange: info => changes.push(info), onSettled: info => settled.push(info),
+		onRequest: () => release.wait,
+	});
+	try {
+		await pool.start(options, "late-ack");
+		assert.equal(pool.get(options.id)?.text, "partial", "preview is live");
+		assert.equal(changes.at(-1)?.events.at(-1), "Accepted");
+		assert.equal(changes.at(-1)?.text, "", "state changes do not publish partial content");
+		assert.deepEqual(settled, []);
+	} finally { release.open(); }
+	const result = await wait();
+	assert.equal(result.text, "complete");
+	assert.deepEqual(settled, [result]);
 });
 
 test("only session settlement completes work; malformed and interleaved records do not leak tool or thinking data", async t => {

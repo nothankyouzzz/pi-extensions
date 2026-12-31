@@ -8,6 +8,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { test, type TestContext } from "node:test";
 import type { ExtensionAPI, ExtensionCommandContext, RegisteredCommand, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { Activity } from "@nothankyouzzz/pi-contracts/activity";
+import { compactionGate, queryWork } from "@nothankyouzzz/pi-kit/extension";
 import jobs from "../../jobs/src/index.ts";
 import goal from "../src/index.ts";
 import { workspace } from "../src/workspace.ts";
@@ -76,7 +77,7 @@ function fixture(t: TestContext) {
 	const report = () => tools.get("goal_report")!.execute("report", {
 		outcome: "done", evidence: ["Model says checks passed"], verification: "Open the panel",
 	}, undefined, undefined, ctx as never);
-	return { cwd, source, git, command, report, launch, settled, activity, notices, confirmations, emit, consent(value: boolean) { approve = value; } };
+	return { pi, cwd, source, git, command, report, launch, settled, activity, notices, confirmations, emit, consent(value: boolean) { approve = value; } };
 }
 
 test("a successful run on earlier code cannot verify a changed checkout, even with the same dirty paths", async t => {
@@ -119,6 +120,36 @@ test("cancelled, failed and unavailable evidence cannot be replaced with a diffe
 	await h.command("status");
 	assert.match(h.notices.at(-1)!, /unavailable/);
 	await assert.rejects(h.report, /not current/);
+});
+
+test("a failed check needs attention but only in-flight work is busy", async t => {
+	const h = fixture(t);
+	const gate = compactionGate(h.pi);
+	t.after(() => gate.dispose());
+	await h.command("build");
+	await h.launch("sleep .1; exit 9");
+	assert.equal(gate.busy(), true);
+	assert.equal(queryWork(h.pi, "goal"), true);
+	assert.match(await h.settled(), /failed · exit 9/);
+	assert.equal(queryWork(h.pi, "jobs"), false);
+	assert.equal(queryWork(h.pi, "goal"), false);
+	assert.equal(gate.busy(), false);
+	await assert.rejects(h.report, /not current/);
+});
+
+test("reviewing a stale goal does not destroy its approved evidence or completion", async t => {
+	const h = fixture(t);
+	await h.command("build");
+	await h.launch("true");
+	await h.settled();
+	await h.report();
+	const transient = join(h.cwd, "temp");
+	writeFileSync(transient, "temporary");
+	await h.command("status");
+	assert.match(h.notices.at(-1)!, /State: running[^]*earlier workspace/);
+	rmSync(transient);
+	await h.command("status");
+	assert.match(h.notices.at(-1)!, /State: done[^]*All approved checks passed/);
 });
 
 test("no dispatch on decline; changing branches drops checks and late results", async t => {

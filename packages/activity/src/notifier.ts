@@ -40,7 +40,7 @@ export function noticeFor(notices: readonly AttentionNotice[]): { text: string; 
 
 export interface NotifierOptions {
 	delayMs?: number;
-	notify?: (text: string, level: NoticeLevel) => boolean | void;
+	notify?: (text: string, level: NoticeLevel, notices: readonly AttentionNotice[]) => boolean | void;
 	/** Only called after the user explicitly opted into sound. */
 	sound?: () => void;
 }
@@ -50,7 +50,7 @@ export class AttentionNotifier {
 	private readonly pending = new Map<string, AttentionNotice>();
 	private timer: ReturnType<typeof setTimeout> | undefined;
 	private readonly delayMs: number;
-	private readonly send: ((text: string, level: NoticeLevel) => boolean | void) | undefined;
+	private readonly send: NotifierOptions["notify"];
 	private readonly sound: (() => void) | undefined;
 
 	constructor(options: NotifierOptions = {}) {
@@ -97,7 +97,7 @@ export class AttentionNotifier {
 		this.pending.clear();
 		const message = noticeFor(notices);
 		if (!message || !this.send) return;
-		if (this.send(message.text, message.level) !== false) this.sound?.();
+		if (this.send(message.text, message.level, notices) !== false) this.sound?.();
 	}
 
 	private stopIfIdle() {

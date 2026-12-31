@@ -107,7 +107,7 @@ test("Pi registers only four active schemas, restores definitions by branch and 
 	assert.deepEqual([...tools.keys()], ["define_subagent", "invoke_subagent", "manage_subagents", "send_message"]);
 	const fields: Record<string, string[]> = {
 		define_subagent: ["name", "description", "system_prompt", "enable_write_tools", "enable_subagent_tools", "enable_mcp_tools"],
-		invoke_subagent: ["type_name", "role", "prompt", "workspace", "model", "fork", "context_ids", "count"],
+		invoke_subagent: ["type_name", "role", "prompt", "workspace", "model", "speed", "fork", "context_ids", "count", "session", "thinking"],
 		manage_subagents: ["action", "conversation_ids", "wait_mode", "timeout_ms"],
 		send_message: ["recipient", "message"],
 	};
@@ -124,6 +124,8 @@ test("Pi registers only four active schemas, restores definitions by branch and 
 		sessionManager: { getSessionFile: () => undefined, getBranch: () => entries },
 	};
 	await hooks.get("session_start")!({}, ctx);
+	await hooks.get("session_tree")!({ oldLeafId: "same", newLeafId: "same" }, ctx);
+	assert.equal(pool.closed, 0);
 	await assert.rejects(call("invoke_subagent", { ...task, workspace: "branch" }), /trust/);
 	assert.equal(pool.starts.length, 0);
 	trusted = true;

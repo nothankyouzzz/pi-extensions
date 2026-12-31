@@ -4,7 +4,7 @@ import { EventEmitter } from "node:events";
 import { findActivityPanel, offerActivityPanel, publishActivity, watchActivity, type Activity } from "../dist/activity.js";
 import { offerHistory, openHistory } from "../dist/history.js";
 import { offerSelection, selectionPicker } from "../dist/selection.js";
-import { offerCheckRunner, checkRunner } from "../dist/checks.js";
+import { offerCheckRunner, checkRunner, offerJobPermission, jobPermission } from "../dist/checks.js";
 import { askSideQuestion, offerSideEditor } from "../dist/side.js";
 import { offerTasks, sharedTasks } from "../dist/tasks.js";
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
@@ -68,6 +68,10 @@ test("discovery ignores malformed offers, selects the first valid service and wi
 	assert.equal(checkRunner(pi), run);
 	off();
 	assert.equal(checkRunner(pi), undefined);
+	const deny = offerJobPermission(pi, () => ({ decision: "deny", reason: "blocked" }));
+	assert.equal(jobPermission(pi)?.(ctx).decision, "deny");
+	deny();
+	assert.equal(jobPermission(pi), undefined);
 });
 
 test("optional services are local and can be withdrawn without leaving stale handlers", async () => {

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test, type TestContext } from "node:test";
+import { test } from "node:test";
 import {
 	SessionManager,
 	type ExtensionAPI,
@@ -23,7 +23,7 @@ function addTurn(sm: SessionManager, prefix: string, error: boolean) {
 	return { user, assistant, result };
 }
 
-function harness(t: TestContext, options: {
+function harness(options: {
 	session?: SessionManager; enabled?: boolean; mode?: "tui" | "rpc" | "print" | "json"; idleMs?: number;
 } = {}) {
 	const session = options.session ?? SessionManager.inMemory("/tmp");
@@ -93,10 +93,10 @@ function harness(t: TestContext, options: {
 	return { session, clock, notices, emit, publish, run, draw, key, ctx, appendCalls: () => appendCalls };
 }
 
-test("flag off keeps resume, idle and branch lifecycle silent; manual /recap stays local", async (t) => {
+test("flag off keeps resume, idle and branch lifecycle silent; manual /recap stays local", async () => {
 	const sm = SessionManager.inMemory("/tmp");
 	addTurn(sm, "first", true);
-	const h = harness(t, { session: sm, mode: "rpc" });
+	const h = harness({ session: sm, mode: "rpc" });
 	const before = JSON.stringify(sm.getEntries());
 	h.emit("session_start", { reason: "resume" });
 	assert.equal(h.notices.length, 0);
@@ -116,7 +116,7 @@ test("recap writes its text summary to stderr in JSON mode and stdout in print m
 	const sm = SessionManager.inMemory("/tmp");
 	addTurn(sm, "mode", true);
 	const before = JSON.stringify(sm.getEntries());
-	const json = harness(t, { session: sm, mode: "json" });
+	const json = harness({ session: sm, mode: "json" });
 	const err: string[] = [];
 	const errSpy = t.mock.method(process.stderr, "write", (text: string) => { err.push(text); return true; });
 	try { await json.run(""); } finally { errSpy.mock.restore(); }
@@ -126,17 +126,17 @@ test("recap writes its text summary to stderr in JSON mode and stdout in print m
 	assert.equal(json.notices.length, 0);
 	assert.equal(JSON.stringify(sm.getEntries()), before);
 
-	const print = harness(t, { session: sm, mode: "print" });
+	const print = harness({ session: sm, mode: "print" });
 	const out: string[] = [];
 	const outSpy = t.mock.method(process.stdout, "write", (text: string) => { out.push(text); return true; });
 	try { await print.run(""); } finally { outSpy.mock.restore(); }
 	assert.deepEqual(out, ["1 tool results · 0 successful edits/writes · 1 errors\n"]);
 });
 
-test("opt-in resume notice reports counts only, dedupes an unchanged idle return and never leaks text", (t) => {
+test("opt-in resume notice reports counts only, dedupes an unchanged idle return and never leaks text", () => {
 	const sm = SessionManager.inMemory("/tmp");
 	addTurn(sm, "branch", true);
-	const h = harness(t, { session: sm, enabled: true });
+	const h = harness({ session: sm, enabled: true });
 	const before = JSON.stringify(sm.getEntries());
 	h.publish({ source: "plan", id: "current", label: "SECRET PLAN LABEL", state: "waiting", detail: "SECRET PROMPT DETAIL" });
 	h.emit("session_start", { reason: "resume" });
@@ -152,10 +152,10 @@ test("opt-in resume notice reports counts only, dedupes an unchanged idle return
 	assert.equal(h.appendCalls(), 0);
 });
 
-test("idle return waits for the threshold, fires once per run and ignores extension or steer input", (t) => {
+test("idle return waits for the threshold, fires once per run and ignores extension or steer input", () => {
 	const sm = SessionManager.inMemory("/tmp");
 	addTurn(sm, "first", true);
-	const h = harness(t, { session: sm, enabled: true });
+	const h = harness({ session: sm, enabled: true });
 	h.emit("session_start", { reason: "new" });
 	assert.equal(h.notices.length, 0);
 	h.emit("agent_settled", {});
@@ -184,7 +184,7 @@ test("idle return waits for the threshold, fires once per run and ignores extens
 	assert.match(h.notices[1].text, /^Recap after idle: .*1 tool result \(1 error\)/);
 });
 
-test("branch switch resets stale idle and activity metadata; /recap report reads the new branch", async (t) => {
+test("branch switch resets stale idle and activity metadata; /recap report reads the new branch", async () => {
 	const sm = SessionManager.inMemory("/tmp");
 	const root = addTurn(sm, "root", false);
 	sm.branch(root.assistant);
@@ -196,7 +196,7 @@ test("branch switch resets stale idle and activity metadata; /recap report reads
 	const leafB = sm.getLeafId();
 	assert.ok(leafB);
 	sm.branch(leafA);
-	const h = harness(t, { session: sm, enabled: true });
+	const h = harness({ session: sm, enabled: true });
 	h.publish({ source: "plan", id: "current", label: "Old decision", state: "waiting", detail: "Stale" });
 	h.emit("session_start", { reason: "resume" });
 	assert.equal(h.notices.length, 1);
@@ -227,10 +227,10 @@ test("branch switch resets stale idle and activity metadata; /recap report reads
 	assert.equal(h.appendCalls(), 0);
 });
 
-test("command toggle controls notices for this session and shutdown clears state", async (t) => {
+test("command toggle controls notices for this session and shutdown clears state", async () => {
 	const sm = SessionManager.inMemory("/tmp");
 	addTurn(sm, "toggle", true);
-	const h = harness(t, { session: sm });
+	const h = harness({ session: sm });
 	h.emit("session_start", { reason: "new" });
 	assert.equal(h.notices.length, 0);
 	await h.run("--recap-on-return");

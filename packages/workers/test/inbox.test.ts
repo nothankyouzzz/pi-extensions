@@ -36,6 +36,22 @@ test("25 reports during one step join the next request in order, preserving othe
 	assert.deepEqual(sent, []);
 });
 
+test("one bounded batch preserves order and discloses overflow without queuing another turn", () => {
+	const { inbox, handlers, sent, ctx } = fixture();
+	for (let i = 0; i < 80; i++) inbox.send(ctx, `report-${i}`);
+	inbox.settled(false);
+	assert.match(sent[0].content, /report-63\n\n\[16 further/);
+	assert.doesNotMatch(sent[0].content, /report-64/);
+	for (let i = 0; i < 10; i++) inbox.send(ctx, "📝".repeat(20000));
+	inbox.settled(false);
+	assert.ok(Buffer.byteLength(sent[1].content) <= 128 * 1024);
+	assert.match(sent[1].content, /9 further/);
+	assert.equal(handlers.size, 0);
+	inbox.send(ctx, "new");
+	inbox.settled(false);
+	assert.equal(sent[2].content, "new");
+});
+
 test("late reports wake once; idle results still reach a waiting coordinator", () => {
 	const { inbox, ctx, handlers, sent } = fixture();
 	inbox.send(ctx, "one");

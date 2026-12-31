@@ -1,4 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { jsonResult } from "@nothankyouzzz/pi-kit/extension";
 import { Type, type Static } from "typebox";
 import {
 	countHistory,
@@ -53,14 +54,9 @@ export const readParameters = Type.Object({
 }, strict);
 export type ReadInput = Static<typeof readParameters>;
 
-function jsonResult(data: unknown, isError = false) {
-	const result: { content: { type: "text"; text: string }[]; details: undefined; isError?: boolean } = {
-		content: [{ type: "text", text: JSON.stringify(data) }],
-		details: undefined,
-	};
-	if (isError) result.isError = true;
-	return result;
-}
+const count = Type.Integer(), string = Type.String();
+const page = { role: string, id: string, timestamp: Type.Optional(string), bookmarked: Type.Boolean(),
+	truncated: Type.Optional(Type.Boolean()) };
 
 function timestampIso(timestamp: number | undefined) {
 	return timestamp === undefined ? undefined : new Date(timestamp).toISOString();
@@ -78,7 +74,10 @@ export function registerContextTools(pi: ExtensionAPI) {
 		label: "Search history",
 		description: "Search visible user and assistant text on the active conversation branch, including original messages before compaction. Literal, case-insensitive substring matching. Newest first. Excludes hidden thinking, signatures, tool calls and results, shell entries, summaries and extension messages. Returns bounded snippets. Use context_read with the hit id and its readOffset as offset for a focused excerpt.",
 		promptSnippet: "Search earlier user and assistant messages in this conversation",
+		promptGuidelines: ["When an earlier decision is missing from context, use context_search then context_read on this branch before asking the user to repeat it."],
 		parameters: searchParameters,
+		outputSchema: Type.Object({ query: string, role: string, total: count, shown: count, newestFirst: Type.Boolean(),
+			hits: Type.Array(Type.Object({ ...page, snippet: string, readOffset: count })), nextOffset: Type.Optional(count) }),
 		executionMode: "sequential",
 		async execute(_callId, args, signal, _onUpdate, ctx) {
 			signal?.throwIfAborted();
@@ -116,6 +115,7 @@ export function registerContextTools(pi: ExtensionAPI) {
 		description: "Read one earlier user or assistant message by its stable entry id from context_search. Reads only the active conversation branch, returns sanitized visible text and is bounded per call. Page with offset and limit for long messages.",
 		promptSnippet: "Read an earlier message by its stable history entry id",
 		parameters: readParameters,
+		outputSchema: Type.Object({ ...page, text: string, offset: count, limit: count, chars: count, indexedChars: count, hasMore: Type.Boolean() }),
 		executionMode: "sequential",
 		async execute(_callId, args, signal, _onUpdate, ctx) {
 			signal?.throwIfAborted();
@@ -144,10 +144,13 @@ export function registerContextTools(pi: ExtensionAPI) {
 		},
 	});
 
+	// Keep all three Plan readers direct: switching exposure rewrites older tool declarations.
 	pi.registerTool({
 		name: "context_stats",
+		outputSchema: Type.Object({ messages: count, user: count, assistant: count, bookmarked: count, truncatedEntries: count,
+			excluded: Type.Array(string), oldest: Type.Optional(string), newest: Type.Optional(string) }),
 		label: "History stats",
-		description: "Count visible user and assistant messages on the active conversation branch, including original messages before compaction. Excludes hidden reasoning, tools, summaries and extension entries.",
+		description: "Count searchable user and assistant messages on the active branch, including before compaction.",
 		promptSnippet: "Count searchable messages on the active conversation branch",
 		parameters: Type.Object({}, strict),
 		executionMode: "sequential",

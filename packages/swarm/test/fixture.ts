@@ -1,4 +1,5 @@
 import type { PoolOptions, WorkerInfo, WorkerOptions } from "@nothankyouzzz/pi-workers";
+import type { SessionForker } from "@nothankyouzzz/pi-workers/extension";
 import type { WorkspaceMode } from "@nothankyouzzz/pi-workers/workspace";
 import type { Entry } from "../src/board.ts";
 import type { Launch } from "../src/launch.ts";
@@ -6,7 +7,7 @@ import { Swarm } from "../src/swarm.ts";
 
 export const launch: Launch = { cwd: "/fixture", model: "local/demo", tools: ["read", "swarm", "read_board", "post_message"] };
 
-export function fixture(notifyCompletion = true) {
+export function fixture(notifyCompletion = true, session?: SessionForker) {
 	const live = new Map<string, WorkerInfo>();
 	const started: { config: WorkerOptions; task: string }[] = [];
 	const sent: { id: string; text: string }[] = [];
@@ -24,7 +25,7 @@ export function fixture(notifyCompletion = true) {
 		async release(_id: string): Promise<string | undefined> { return undefined; },
 	};
 	const swarm = new Swarm({
-		extension: "/fixture/src/index.ts",
+		extension: "/fixture/src/index.ts", session,
 		notifyCompletion: () => notifyCompletion,
 		notify(e) { notices.push(e); pendingReports.push(e); },
 		resetInbox() { pendingReports.length = 0; },
@@ -44,7 +45,7 @@ export function fixture(notifyCompletion = true) {
 				async start(config, task) {
 					const { id, cwd, model } = config;
 					started.push({ config, task });
-					live.set(id, { id, model, cwd, state: "working", events: ["working"], text: "" });
+					live.set(id, { id, model, cwd, state: "working", events: ["working"], text: "", sessionFile: `/${id}.jsonl` });
 					await hooks.start(id);
 				},
 				async send(id, text) {

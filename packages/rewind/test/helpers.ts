@@ -65,7 +65,7 @@ export function harness(t: TestContext, options: { trusted?: boolean; mode?: "tu
 			const list = handlers.get(name) ?? [];
 			list.push(handler);
 			handlers.set(name, list);
-			return () => {};
+			return () => handlers.set(name, list.filter(h => h !== handler));
 		},
 		registerCommand(name: string, value: RegisteredCommand) {
 			assert.equal(name, "rewind");
@@ -90,7 +90,7 @@ export function harness(t: TestContext, options: { trusted?: boolean; mode?: "tu
 	let counter = 0;
 	const h = {
 		flush,
-		dir, notices, statuses, confirms, tools,
+		dir, notices, statuses, confirms, tools, handlers,
 		ctx,
 		setTrusted(value: boolean) { trusted = value; },
 		setMode(value: "tui" | "rpc" | "print") { mode = value; ctx.mode = value; ctx.hasUI = value === "tui" || value === "rpc"; },

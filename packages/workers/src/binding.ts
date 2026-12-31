@@ -1,4 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { offerWorkerRefusal, providerCapabilities } from "@nothankyouzzz/pi-contracts";
+import { callHost, inputRefused, speedReady } from "./ipc.ts";
 import { publishActivity } from "@nothankyouzzz/pi-contracts/activity";
 import { statusline } from "@nothankyouzzz/pi-contracts/statusline";
 import { isBusy, type PoolOptions, type WorkerOptions, type WorkerState } from "./types.ts";
@@ -42,6 +44,24 @@ export function interactivePool(pi: ExtensionAPI, ctx: ExtensionContext, source:
 	}, count => statusline.publish(ctx, source, count ? `${label} ${count}` : undefined));
 }
 
+/** Subscribe only while a preview is mounted. No idle timers or text copies. */
+export function previewUpdates() {
+	const listeners = new Set<(id: string) => void>();
+	return {
+		changed(id: string) { for (const listener of listeners) listener(id); },
+		watch(selected: () => string, render: () => void) {
+			let frame: NodeJS.Timeout | undefined;
+			const listener = (id: string) => {
+				if (frame || selected() !== id) return;
+				frame = setTimeout(() => { frame = undefined; render(); }, 16);
+				frame.unref?.();
+			};
+			listeners.add(listener);
+			return () => { clearTimeout(frame); listeners.delete(listener); };
+		},
+	};
+}
+
 // There is exactly one worker per child process. The package can arrive twice,
 // through normal package discovery and through the explicit CLI extension path.
 // Share only the claim, not a session, pool, callback or permission list.
@@ -51,8 +71,20 @@ export function bindWorkerScope(pi: ExtensionAPI, kind: WorkerOptions["kind"], e
 	if (env.PI_TEAM_KIND !== kind || !env.PI_TEAM_ID || Reflect.has(process, claimed)) return;
 	const allowed = new Set((env.PI_TEAM_TOOLS ?? "").split(",").filter(Boolean));
 	Reflect.set(process, claimed, true);
-	pi.on("session_shutdown", () => { Reflect.deleteProperty(process, claimed); });
+	const withdraw = offerWorkerRefusal?.(pi, async code => { await callHost(inputRefused, code); });
+	pi.on("session_shutdown", () => {
+		withdraw?.();
+		Reflect.deleteProperty(process, claimed);
+	});
 	pi.on("cache_warming_decision", () => ({ action: "stop" }));
+	// Pi awaits resources_discover after all session_start handlers and before
+	// accepting RPC commands. Check the child's provider, not the host's route.
+	const speed = env.PI_WORKER_SPEED;
+	if (speed) pi.on("resources_discover", async (_, ctx) => {
+		const model = ctx.model;
+		const state = model && providerCapabilities(ctx.modelRegistry, model.provider)?.getSpeed?.(model);
+		if (state?.selected === speed && state.available.includes(speed)) await callHost(speedReady, speed);
+	});
 	// --tools selects the initial loadout. Extensions can also register tools
 	// later, so filter the model-facing list and enforce at execution as well.
 	pi.on("before_agent_start", event => {

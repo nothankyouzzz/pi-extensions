@@ -26,9 +26,11 @@ The two `openai` login methods share a provider ID but keep separate speed prefe
 | --- | --- |
 | `/usage` | Show reported quota windows, local reset times and estimated session totals across models. Press **t** to opt into local trend details. Close with Esc, Enter or q. |
 | `/speed` | Select a supported tier and see whether the server confirmed the most recent request. |
-| `/fast`, `/ultrafast` | Toggle that tier for the current model. Standard is the default. |
+| `/fast`, `/ultrafast` | Toggle that tier for the current model. The `/` menu shows only supported toggles. Standard is the default. |
 | `/compact` | Use a native checkpoint for eligible interactive Codex GPT sessions; ordinary Pi text compaction otherwise. |
 | `/compact <focus>` | Request a portable text summary with custom instructions. |
+
+Pi's terminal updates slash suggestions on the next completion after a model, login route or catalog change. `/speed` stays visible as the entry point for checking availability. Manually entering an unsupported toggle reports that it is unavailable; it never falls through to a different tier. Pi 1.12 has no command hiding or unregister API, so both toggles remain registered and can still appear in programmatic command lists such as RPC `get_commands`.
 
 **Quota is remaining, not spent.** A footer showing `7d 19%` means 19% remains in the reported seven-day window. An empty second window is not a five-hour allowance. The footer shows the default Codex pool; the panel also lists other reported pools. Readings expire on reset or after 15 minutes. A new response refreshes them. Reload or changing accounts clears them. API cost estimates are not subscription bills.
 
@@ -36,9 +38,15 @@ The two `openai` login methods share a provider ID but keep separate speed prefe
 
 Speed choices are stored in Pi's `speed.json`. An accelerated request may consume more allowance or cost more. The extension respects pre-existing request tiers and does not apply the interactive preference to compaction calls, separate side sessions or workers. A selected tier is not proof of delivery.
 
+## Worker speed
+
+[Subagent](../subagent#request-a-faster-worker) and [Swarm](../swarm#request-faster-workers) can explicitly request `speed: "fast"` or `speed: "ultrafast"` on launch. **Omitting `speed` or choosing `"standard"` never inherits the interactive preference.** Workers have no speed commands, do not read or write `speed.json`, and publish no speed status. Install pi-openai for the worker environment too: loading it only with `-e` on the coordinator is not enough.
+
+The child checks its own model, endpoint, login route and supported tiers before accepting work. The same tier rules apply as in the terminal, including cached account catalogs, API-key compatibility data and offline bootstrap rules. Workers do not refresh catalogs over the network. A missing extension or unsupported tier fails startup. The provider rechecks support before each foreground payload, including follow-ups; a conflicting existing tier fails rather than being overwritten. Compactions, summaries and separate side sessions are not accelerated. A requested speed may cost more and does not guarantee delivery by the server.
+
 ## Sessions and removal
 
-A native checkpoint belongs to its original model and route. When you switch, the first interactive prompt asks before using the original model to create a portable summary. Cancelling leaves the checkpoint in place. **Switching alone does not run inference.**
+A native checkpoint belongs to its original model and route. When you switch, the first interactive prompt asks before using the original model to create a portable summary. Cancelling leaves the checkpoint in place. **Switching alone does not run inference.** A worker on an incompatible route cannot perform this interactive handoff. Its coordinator receives an explicit refusal, not an empty success. Use the original model or convert the checkpoint interactively before delegating.
 
 Before removing the extension, resume each affected branch, run `/compact <focus>` with real instructions and confirm the result is text. Stock Pi cannot interpret the encrypted checkpoint. See [compaction and recovery](COMPACTION.md) if there is not enough recent history or the original model is unavailable. Then run `pi remove ./packages/openai` from the workspace root and `/reload`.
 

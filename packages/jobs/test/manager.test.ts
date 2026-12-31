@@ -47,6 +47,21 @@ test("runs a command, captures sanitized stdout and stderr, and emits bounded li
 	assert.equal(manager.hasRunning(), false);
 });
 
+test("a completion snapshot survives eviction, with a byte-bounded UTF-8 tail", async t => {
+	const { manager, dir } = setup(t, { maxJobs: 1, maxRunning: 1 });
+	const receipts: import("../src/manager.ts").JobCompletion[] = [];
+	const job = manager.launch("node -e \"console.log('文'.repeat(1800));process.exitCode=9\"", dir, {
+		onComplete: receipt => receipts.push(receipt),
+	});
+	await settled(manager, job.id);
+	manager.start("true", dir);
+	assert.equal(manager.get(job.id), undefined);
+	assert.equal(receipts.length, 1);
+	assert.equal(receipts[0].job.exitCode, 9);
+	assert.equal(receipts[0].truncated, true);
+	assert.equal(receipts[0].lines[0], "文".repeat(1000));
+});
+
 test("nonzero exit is failed and missing directory is rejected before spawning", async t => {
 	const { manager, dir } = setup(t);
 	const started = manager.start("printf 'oops\\n'; exit 3", dir);

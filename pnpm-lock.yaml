@@ -209,6 +209,15 @@ importers:
         specifier: workspace:^
         version: link:../kit
 
+  packages/artifacts:
+    dependencies:
+      '@nothankyouzzz/pi-contracts':
+        specifier: workspace:^
+        version: link:../contracts
+      '@nothankyouzzz/pi-kit':
+        specifier: workspace:^
+        version: link:../kit
+
   packages/ask-question:
     dependencies:
       '@nothankyouzzz/pi-contracts':
@@ -226,6 +235,18 @@ importers:
       '@nothankyouzzz/pi-kit':
         specifier: workspace:^
         version: link:../kit
+
+  packages/checks:
+    dependencies:
+      '@nothankyouzzz/pi-contracts':
+        specifier: workspace:^
+        version: link:../contracts
+      '@nothankyouzzz/pi-kit':
+        specifier: workspace:^
+        version: link:../kit
+      '@nothankyouzzz/pi-workspace':
+        specifier: workspace:^
+        version: link:../workspace
 
   packages/clipboard-images:
     dependencies:
@@ -272,6 +293,9 @@ importers:
       '@nothankyouzzz/pi-kit':
         specifier: workspace:^
         version: link:../kit
+      '@nothankyouzzz/pi-workspace':
+        specifier: workspace:^
+        version: link:../workspace
 
   packages/history:
     dependencies:
@@ -350,6 +374,9 @@ importers:
       '@nothankyouzzz/pi-kit':
         specifier: workspace:^
         version: link:../kit
+      '@nothankyouzzz/pi-workspace':
+        specifier: workspace:^
+        version: link:../workspace
 
   packages/session-cwd:
     dependencies:
@@ -418,6 +445,20 @@ importers:
         version: link:../kit
 
   packages/workflows: {}
+
+  packages/workspace: {}
+
+  packages/workspace-tools:
+    dependencies:
+      '@nothankyouzzz/pi-contracts':
+        specifier: workspace:^
+        version: link:../contracts
+      '@nothankyouzzz/pi-kit':
+        specifier: workspace:^
+        version: link:../kit
+      '@nothankyouzzz/pi-workspace':
+        specifier: workspace:^
+        version: link:../workspace
 
 packages:
 

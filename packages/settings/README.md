@@ -5,14 +5,15 @@ One searchable menu for installed extensions. Install from the [workspace](../..
 ## Using the menu
 
 - **/prefs** opens all available settings in the interactive coordinator. **Tab / Shift+Tab** or **← / →** switches categories. Type to filter by extension or setting name. Esc clears the query, then closes the menu.
+- You can open and edit `/prefs` while the agent works. The panel opens inline during a run so a permission prompt can take focus. Temporary tool grants (saved-session search and memory proposals) may only be changed when idle. Changes are never queued for later approval.
 - **↑ / ↓** selects a setting. **Enter** opens choices (✓ marks the current value) or an editor. Escape cancels. **Ctrl+R** restores the selected setting's default, not the entire profile. The same confirmation rules apply to resets.
 - Choose a category directly, or jump to a provider with e.g. `/prefs metrics`, `/prefs statusline` or `/prefs tasks`. Only loaded providers appear. An empty installation reports that no providers are available.
 - Changes take effect in the owning extension. Existing commands remain available. Running workers keep their model, effort and workspace. No settings are written just by browsing.
 
 | Category | Examples |
 | --- | --- |
-| `/prefs context` | Pressure warnings, checkpoint prompts and restore, proactive compaction policy, resume hints and delay, temporary tool access |
-| `/prefs workers` | Shared model, reasoning level and workspace, worker completion notices, Swarm report previews, Tasks archive and starting filter |
+| `/prefs context` | Resume hints and delay, temporary access to saved session search and memory proposals |
+| `/prefs workers` | Shared model, reasoning level and workspace, worker completion notices, Swarm report previews, Tasks starting filter |
 | `/prefs notifications` | Desktop registration, focus filtering, private banners, terminal bell, waiting, errors and completion |
 | `/prefs ui` | Statusline presets and editor, performance recording and refresh interval, quota trends, patch outline, attachment previews |
 | `/prefs shortcuts` | Search and rebind extension shortcuts, inspect built-in keys, check WezTerm conflicts |
@@ -36,8 +37,6 @@ When running under WezTerm, choose **Check WezTerm bindings** to compare against
 ## Scope and consent
 
 Profile defaults live under Pi's agent directory, not in the project. Existing `metrics.json`, `statusline.json`, `workers.json` and `activity.json` retain their owners. Simple choices live in small files named after their providers (notification filters use `notifications.json`). Use commands or the menu for live changes; after manual file edits, reload. A malformed file is not silently replaced.
-
-**Compaction:** Off disables agent requests; Ask (default) confirms each request. Session authorizes proactive compaction for this runtime, model and branch, returning the saved policy to Ask. Always persists explicit approval across restarts and models in this profile. These modes never change Pi’s own auto-compaction. See [Context](../context) for idle and checkpoint safeguards and one-shot approval.
 
 **Temporary access:** Enabling project-session search or memory proposals requires a separate confirmation. This is not a permanent tool grant. Since Pi can restore a tool selection from the transcript, the extension records a branch marker containing only the tool's name to **revoke** temporary access on reload, branch changes or resume. An inactive registration can remain visible in Doctor. Memory proposals still require human review. Job approvals, goal continuations, rewind capture, live workers and project permission rules are not reusable preferences.
 

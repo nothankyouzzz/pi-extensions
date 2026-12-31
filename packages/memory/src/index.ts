@@ -1,5 +1,5 @@
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { offerSettings, plainLine, sessionTool } from "@nothankyouzzz/pi-kit/extension";
+import { branchScope, canEditDraft, offerSettings, plainLine, sessionTool } from "@nothankyouzzz/pi-kit/extension";
 import { isWorker } from "@nothankyouzzz/pi-contracts";
 import { Type } from "typebox";
 import { createMemoryBrowser, type MemoryBrowserAction, type MemoryBrowserComponent } from "./browser.ts";
@@ -105,70 +105,74 @@ export default function memory(pi: ExtensionAPI) {
 	const proposalAccess = sessionTool(pi, "memory_propose", "Memory proposals",
 		"Allow the agent to queue project notes on disk. A person still reviews every note in /memory.");
 	let active: MemoryBrowserComponent | undefined;
-	let generation = 0;
-	const closeActive = () => {
-		generation++;
+	const branch = branchScope(pi, () => {
 		const current = active;
 		active = undefined;
 		current?.close();
-	};
-	pi.on("session_shutdown", closeActive);
-	pi.on("session_tree", closeActive);
+	});
 
-	async function applyAction(ctx: ExtensionCommandContext, action: MemoryBrowserAction, info: SessionInfo, doc: MemoryDocument) {
+	// Browser actions must use the exact snapshot the user saw. A slash
+	// command starts a new review, then follows the same confirmation path.
+	async function applyAction(ctx: ExtensionCommandContext,
+		{ action, id, kind, scope, correction }: MemoryBrowserAction & { correction?: string },
+		reviewed?: { info: SessionInfo; doc: MemoryDocument }) {
+		const lifetime = branch();
 		try {
-			unchanged(doc);
-			requireSession(ctx, info);
-			if (action.action === "use") {
-				const note = findItem(doc, action.id, "note", action.scope, info.project);
-				if (!note) throw new MemoryError("Memory not found in this scope.");
-				let current: string;
-				try { current = ctx.ui.getEditorText(); } catch { throw new MemoryError("Could not read the editor draft."); }
-				try { ctx.ui.setEditorText(joinDraft(current, note.text)); } catch { throw new MemoryError("Could not append to the editor; the draft is unchanged."); }
-				return output(ctx, `Appended memory ${note.id} to the draft.`);
+			const { info, doc } = reviewed ?? { info: sessionInfo(ctx), doc: loadMemory() };
+			if (reviewed) {
+				requireSession(ctx, info);
+				unchanged(doc);
 			}
-			if (action.action === "approve") {
-				const note = approveProposal(doc, action.id, action.kind, action.scope, info.project);
+			const { project } = info;
+			if (action === "approve") {
+				const note = approveProposal(doc, id, kind, scope, project);
 				saveMemory(doc);
 				return output(ctx, `Approved memory ${note.id} (${note.scope}).`);
 			}
-			if (action.action === "scope") {
-				const proposal = moveProposal(doc, action.id, action.kind, action.scope, info.project);
+			if (action === "scope") {
+				const proposal = moveProposal(doc, id, kind, scope, project);
 				saveMemory(doc);
-				return output(ctx, `Proposal ${proposal.id} moved to ${proposal.scope}. Still pending review.`);
+				return output(ctx, `Proposal ${id} moved to ${proposal.scope}. Still pending review.`);
 			}
-			if (action.action === "edit") {
-				const record = findItem(doc, action.id, action.kind, action.scope, info.project);
-				if (!record) throw new MemoryError("Memory not found in this scope.");
-				const edited = await ctx.ui.editor(action.kind === "proposal" ? "Correct pending proposal" : "Correct memory", record.text);
-				if (edited === undefined) return;
+
+			const record = findItem(doc, id, action === "use" ? "note" : kind, scope, project);
+			if (!record) throw new MemoryError("Memory not found in this scope.");
+			if (action === "use") {
+				let current: string;
+				try { current = ctx.ui.getEditorText(); } catch { throw new MemoryError("Could not read the editor draft."); }
+				try { ctx.ui.setEditorText(joinDraft(current, record.text)); } catch { throw new MemoryError("Could not append to the editor; the draft is unchanged."); }
+				return output(ctx, `Appended memory ${id} to the draft.`);
+			}
+
+			const isNote = kind === "note";
+			if (action === "edit") {
+				const title = !isNote ? "Correct pending proposal" : reviewed ? "Correct memory" : `Correct ${scope} memory`;
+				const edited = correction ?? await ctx.ui.editor(title, record.text);
+				if (lifetime.aborted) return;
+				if (edited === undefined) return reviewed ? undefined : output(ctx, "Memory unchanged.");
 				requireSession(ctx, info);
-				const text = cleanText(edited, action.kind === "note" ? "Memory" : "Proposal");
+				const text = cleanText(edited, isNote ? "Memory" : "Proposal");
 				if (text === record.text) return output(ctx, "Memory unchanged.");
-				if (action.kind === "note" && !await ctx.ui.confirm("Save correction?", text)) {
-					return output(ctx, "Correction discarded.");
-				}
+				const accepted = !isNote || await ctx.ui.confirm("Save correction?", text);
+				if (lifetime.aborted) return;
+				if (!accepted) return output(ctx, "Correction discarded.");
 				requireSession(ctx, info);
 				unchanged(doc);
-				updateItemText(doc, action.id, action.kind, action.scope, info.project, text);
+				updateItemText(doc, id, kind, scope, project, text);
 				saveMemory(doc);
-				return output(ctx, action.kind === "note"
-					? `Corrected memory ${action.id}.`
-					: `Proposal ${action.id} updated; still pending review.`);
+				return output(ctx, isNote ? `Corrected memory ${id}.` : `Proposal ${id} updated; still pending review.`);
 			}
-			const record = findItem(doc, action.id, action.kind, action.scope, info.project);
-			if (!record) throw new MemoryError("Memory not found in this scope.");
-			const isNote = action.kind === "note";
-			if (!await ctx.ui.confirm(isNote ? "Delete memory?" : "Discard pending proposal?", record.text)) {
-				return output(ctx, "Nothing deleted.");
-			}
+
+			const accepted = await ctx.ui.confirm(isNote ? "Delete memory?" : "Discard pending proposal?", record.text);
+			if (lifetime.aborted) return;
+			if (!accepted) return output(ctx, "Nothing deleted.");
 			requireSession(ctx, info);
 			unchanged(doc);
-			removeItem(doc, action.id, action.kind, action.scope, info.project);
+			removeItem(doc, id, kind, scope, project);
 			saveMemory(doc);
-			return output(ctx, isNote ? `Deleted memory ${action.id}.` : `Discarded proposal ${action.id}.`);
+			output(ctx, isNote ? `Deleted memory ${id}.` : `Discarded proposal ${id}.`);
 		} catch (error) {
-			output(ctx, errorMessage(error), "error");
+			if (!lifetime.aborted) output(ctx, errorMessage(error), "error");
 		}
 	}
 
@@ -187,7 +191,7 @@ export default function memory(pi: ExtensionAPI) {
 			project: itemsFor(doc, "project", info.project),
 			global: itemsFor(doc, "global", info.project),
 		};
-		const openedGeneration = generation;
+		const lifetime = branch();
 		let opened: MemoryBrowserComponent | undefined;
 		let result: MemoryBrowserAction | undefined;
 		try {
@@ -210,107 +214,56 @@ export default function memory(pi: ExtensionAPI) {
 		} finally {
 			if (active === opened) active = undefined;
 		}
-		if (openedGeneration !== generation || !result) return;
-		await applyAction(ctx, result, info, doc);
+		if (lifetime.aborted || !result) return;
+		await applyAction(ctx, result, { info, doc });
 	}
 
 	async function addCommand(ctx: ExtensionCommandContext, scope: MemoryScope, rawText: string) {
 		if (ctx.mode !== "tui" || !ctx.hasUI) return output(ctx, "Saving a memory requires interactive Pi confirmation.", "warning");
+		const lifetime = branch();
 		try {
 			const info = sessionInfo(ctx);
 			let draft = rawText;
 			if (!draft) {
 				const edited = await ctx.ui.editor(`New ${scope} memory`, "");
+				if (lifetime.aborted) return;
 				if (edited === undefined) return output(ctx, "Memory not saved.");
 				draft = edited;
 			}
 			requireSession(ctx, info);
 			const text = cleanText(draft, "Memory");
 			loadMemory();
-			if (!await ctx.ui.confirm(`Save ${scope} memory?`, text)) return output(ctx, "Memory not saved.");
+			const accepted = await ctx.ui.confirm(`Save ${scope} memory?`, text);
+			if (lifetime.aborted) return;
+			if (!accepted) return output(ctx, "Memory not saved.");
 			requireSession(ctx, info);
 			const doc = loadMemory();
 			const note = addNote(doc, { text, scope, ...(scope === "project" ? { projectId: info.project } : {}) }, info.source);
 			saveMemory(doc);
 			output(ctx, `Saved ${scope} memory ${note.id}.`);
 		} catch (error) {
-			output(ctx, errorMessage(error), "error");
+			if (!lifetime.aborted) output(ctx, errorMessage(error), "error");
 		}
 	}
 
-	async function correctCommand(ctx: ExtensionCommandContext, scope: MemoryScope, input: string) {
-		const { verb: id, rest: given } = splitVerb(input);
-		if (!id) return output(ctx, USAGE, "warning");
-		if (ctx.mode !== "tui" || !ctx.hasUI) return output(ctx, "Correcting a memory requires interactive Pi.", "warning");
-		try {
-			const info = sessionInfo(ctx);
-			const doc = loadMemory();
-			const record = findItem(doc, id, "note", scope, info.project);
-			if (!record) throw new MemoryError("Memory not found in this scope.");
-			let value = given;
-			if (!value) {
-				const edited = await ctx.ui.editor(`Correct ${scope} memory`, record.text);
-				if (edited === undefined) return output(ctx, "Memory unchanged.");
-				requireSession(ctx, info);
-				value = edited;
-			}
-			const text = cleanText(value, "Memory");
-			if (text === record.text) return output(ctx, "Memory unchanged.");
-			if (!await ctx.ui.confirm("Save correction?", text)) return output(ctx, "Correction discarded.");
-			requireSession(ctx, info);
-			unchanged(doc);
-			updateItemText(doc, id, "note", scope, info.project, text);
-			saveMemory(doc);
-			output(ctx, `Corrected memory ${id}.`);
-		} catch (error) {
-			output(ctx, errorMessage(error), "error");
+	function noteCommand(ctx: ExtensionCommandContext, verb: "correct" | "delete" | "use", scope: MemoryScope, input: string) {
+		const { verb: id, rest } = splitVerb(input);
+		if (!id || (verb !== "correct" && rest)) return output(ctx, USAGE, "warning");
+		if (!canEditDraft(ctx)) {
+			const warning = {
+				correct: "Correcting a memory requires interactive Pi.",
+				delete: "Deleting a memory requires interactive Pi confirmation.",
+				use: "Appending a memory to the draft requires interactive Pi.",
+			};
+			return output(ctx, warning[verb], "warning");
 		}
-	}
-
-	async function deleteCommand(ctx: ExtensionCommandContext, scope: MemoryScope, input: string) {
-		const { verb: id, rest: extra } = splitVerb(input);
-		if (!id || extra) return output(ctx, USAGE, "warning");
-		if (ctx.mode !== "tui" || !ctx.hasUI) return output(ctx, "Deleting a memory requires interactive Pi confirmation.", "warning");
-		try {
-			const info = sessionInfo(ctx);
-			const doc = loadMemory();
-			const record = findItem(doc, id, "note", scope, info.project);
-			if (!record) throw new MemoryError("Memory not found in this scope.");
-			if (!await ctx.ui.confirm("Delete memory?", record.text)) return output(ctx, "Nothing deleted.");
-			requireSession(ctx, info);
-			unchanged(doc);
-			removeItem(doc, id, "note", scope, info.project);
-			saveMemory(doc);
-			output(ctx, `Deleted memory ${id}.`);
-		} catch (error) {
-			output(ctx, errorMessage(error), "error");
-		}
-	}
-
-	async function useCommand(ctx: ExtensionCommandContext, scope: MemoryScope, input: string) {
-		const { verb: id, rest: extra } = splitVerb(input);
-		if (!id || extra) return output(ctx, USAGE, "warning");
-		if (ctx.mode !== "tui" || !ctx.hasUI) return output(ctx, "Appending a memory to the draft requires interactive Pi.", "warning");
-		try {
-			const info = sessionInfo(ctx);
-			const note = findItem(loadMemory(), id, "note", scope, info.project);
-			if (!note) throw new MemoryError("Memory not found in this scope.");
-			let current: string;
-			try { current = ctx.ui.getEditorText(); } catch { throw new MemoryError("Could not read the editor draft."); }
-			try { ctx.ui.setEditorText(joinDraft(current, note.text)); } catch { throw new MemoryError("Could not append to the editor; the draft is unchanged."); }
-			output(ctx, `Appended memory ${id} to the draft.`);
-		} catch (error) {
-			output(ctx, errorMessage(error), "error");
-		}
+		return applyAction(ctx, { id, kind: "note", scope, action: verb === "correct" ? "edit" : verb, correction: rest || undefined });
 	}
 
 	pi.registerCommand("memory", {
 		description: "Review, add, correct, delete or append local memories (/memory [--global]|add|correct|delete|use)",
 		async handler(args, ctx) {
-			const raw = args.trim();
-			const leading = raw.match(/^--(global|project)(?:\s+|$)/);
-			const initialScope: MemoryScope = leading ? leading[1] as MemoryScope : "project";
-			const rest = leading ? raw.slice(leading[0].length).trim() : raw;
+			const { scope: initialScope, rest } = consumeScope(args.trim(), "project");
 			if (!rest) return openMemory(ctx, initialScope);
 			const { verb, rest: after } = splitVerb(rest);
 			const scoped = consumeScope(after, initialScope);
@@ -321,11 +274,9 @@ export default function memory(pi: ExtensionAPI) {
 				case "add":
 					return addCommand(ctx, scoped.scope, scoped.rest);
 				case "correct":
-					return correctCommand(ctx, scoped.scope, scoped.rest);
 				case "delete":
-					return deleteCommand(ctx, scoped.scope, scoped.rest);
 				case "use":
-					return useCommand(ctx, scoped.scope, scoped.rest);
+					return noteCommand(ctx, verb, scoped.scope, scoped.rest);
 				default:
 					return output(ctx, USAGE, "warning");
 			}

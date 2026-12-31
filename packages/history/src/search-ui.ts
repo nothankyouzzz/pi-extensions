@@ -1,7 +1,7 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { matchesKey, wrapTextWithAnsi, type KeybindingsManager } from "@earendil-works/pi-tui";
 import { navStep, navigation, panel, plainLine, viewport } from "@nothankyouzzz/pi-kit/extension";
-import { clipText, formatTime, sanitizeLine } from "./text.ts";
+import { clipText, formatTime, printableQuery, sanitizeLine } from "./text.ts";
 import type { CitedMessage, SessionSearchHit } from "./search.ts";
 
 export interface SearchPanelControls {
@@ -138,7 +138,7 @@ export function createSearchPanel(controls: SearchPanelControls) {
 			} else {
 				const lines: string[] = [];
 				if (!hits.length) {
-					lines.push(theme.fg("dim", `No visible user or assistant messages match "${plainLine(sanitizeLine(controls.query))}".`));
+					lines.push(theme.fg("dim", `No visible user or assistant messages match "${printableQuery(controls.query)}".`));
 				} else {
 					for (let i = 0; i < hits.length; i++) {
 						const hit = hits[i], active = i === selected, time = formatTime(hit.timestamp);
